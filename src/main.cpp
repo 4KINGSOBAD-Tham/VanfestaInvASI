@@ -84,6 +84,7 @@ static int  g_SelSlot      = -1;
 static std::mutex g_InvMutex;
 static std::array<InvSlot, MAX_INV_SLOTS> g_Slots{};
 static std::array<IDirect3DTexture9*, NUM_ITEM_TYPES> g_ItemTextures{};
+static IDirect3DTexture9* g_LogoTexture = nullptr;
 
 // Hook Typedefs
 using EndScene_t     = HRESULT(APIENTRY*)(IDirect3DDevice9*);
@@ -165,6 +166,10 @@ static void LoadAllIcons(IDirect3DDevice9* device)
         {
             g_ItemTextures[i] = LoadPngTexture(device, g_Items[i].iconFile);
         }
+    }
+    if (!g_LogoTexture)
+    {
+        g_LogoTexture = LoadPngTexture(device, "VanfestaInv\\icons\\logo.png");
     }
 }
 
@@ -314,7 +319,7 @@ static void RenderInventoryUI()
 
     ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(640.0f, 520.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(648.0f, 548.0f), ImGuiCond_Always);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar;
     if (ImGui::Begin("##VanfestaInv", &g_InvOpen, flags))
@@ -332,8 +337,8 @@ static void RenderInventoryUI()
         ImGui::Separator();
         ImGui::Spacing();
 
-        // Left: Hotbar (6 slots)
-        ImGui::BeginChild("##HotbarPane", ImVec2(92.0f, 404.0f), true);
+        // Left: Hotbar (6 slots) - พอดี 6 ช่อง ไม่มี scrollbar
+        ImGui::BeginChild("##HotbarPane", ImVec2(92.0f, 434.0f), true, ImGuiWindowFlags_NoScrollbar);
         ImGui::TextDisabled("ช่องด่วน");
         for (int i = 0; i < INV_HOTBAR_SLOTS; ++i)
         {
@@ -343,8 +348,18 @@ static void RenderInventoryUI()
 
         ImGui::SameLine();
 
-        // Right: Main Grid (6x5 = 30 slots)
-        ImGui::BeginChild("##GridPane", ImVec2(506.0f, 404.0f), true);
+        // Right: Main Grid (6x5 = 30 slots) + ลายน้ำโลโก้ด้านหลังช่อง
+        ImGui::BeginChild("##GridPane", ImVec2(514.0f, 434.0f), true, ImGuiWindowFlags_NoScrollbar);
+        if (g_LogoTexture)
+        {
+            ImVec2 gp0 = ImGui::GetWindowPos();
+            ImVec2 gsz = ImGui::GetWindowSize();
+            float logoW = 240.0f;
+            float logoH = 240.0f;
+            ImVec2 lMin(gp0.x + (gsz.x - logoW) * 0.5f, gp0.y + (gsz.y - logoH) * 0.5f + 10.0f);
+            ImVec2 lMax(lMin.x + logoW, lMin.y + logoH);
+            ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)g_LogoTexture, lMin, lMax, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, 48));
+        }
         ImGui::TextDisabled("ช่องเก็บของหลัก (30 ช่อง)");
         for (int row = 0; row < 5; ++row)
         {
