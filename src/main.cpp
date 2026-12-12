@@ -1,5 +1,7 @@
 #include <Windows.h>
 #include <d3d9.h>
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -87,13 +89,15 @@ static std::array<IDirect3DTexture9*, NUM_ITEM_TYPES> g_ItemTextures{};
 static IDirect3DTexture9* g_MainBgTexture = nullptr;
 
 // Hook Typedefs
-using EndScene_t     = HRESULT(APIENTRY*)(IDirect3DDevice9*);
-using Reset_t        = HRESULT(APIENTRY*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
-using SetCursorPos_t = BOOL(WINAPI*)(int, int);
+using EndScene_t       = HRESULT(APIENTRY*)(IDirect3DDevice9*);
+using Reset_t          = HRESULT(APIENTRY*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+using SetCursorPos_t   = BOOL(WINAPI*)(int, int);
+using GetDeviceState_t = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8A*, DWORD, LPVOID);
 
-static EndScene_t     g_OrigEndScene     = nullptr;
-static Reset_t        g_OrigReset        = nullptr;
-static SetCursorPos_t g_OrigSetCursorPos = nullptr;
+static EndScene_t       g_OrigEndScene       = nullptr;
+static Reset_t          g_OrigReset          = nullptr;
+static SetCursorPos_t   g_OrigSetCursorPos   = nullptr;
+static GetDeviceState_t g_OrigGetDeviceState = nullptr;
 
 static void LogMsg(const char* fmt, ...)
 {
@@ -580,21 +584,15 @@ static BOOL WINAPI HookedSetCursorPos(int X, int Y)
     return g_OrigSetCursorPos(X, Y);
 }
 
-static void UpdateSampCursor(bool open)
+static HRESULT STDMETHODCALLTYPE HookedGetDeviceState(IDirectInputDevice8A* dev, DWORD cbData, LPVOID lpvData)
 {
-    static bool s_PrevOpen = false;
-    if (open == s_PrevOpen) return;
-    s_PrevOpen = open;
-
-    uintptr_t sampBase = reinterpret_cast<uintptr_t>(GetModuleHandleA("samp.dll"));
-    if (!sampBase) return;
-    void* pGame = *reinterpret_cast<void**>(sampBase + 0x2ACA3C);
-    if (!pGame) return;
-
-    using SetCursorMode_t = void(__thiscall*)(void*, int, BOOL);
-    auto setCursorMode = reinterpret_cast<SetCursorMode_t>(sampBase + 0x9BDD0);
-    // mode 2 = ล็อกกล้อง + ปิดเมาส์ GTA, bImmediatelyHideCursor = TRUE (ให้ ImGui วาดเมาส์ตัวเดียว)
-    setCursorMode(pGame, open ? 2 : 0, TRUE);
+    HRESULT hr = g_OrigGetDeviceState(dev, cbData, lpvData);
+    if (SUCCEEDED(hr) && g_InvOpen && lpvData)
+    {
+        // ล้างค่าเมาส์/คีย์บอร์ด DirectInput ของ GTA ขณะเปิดกระเป๋า (กันกล้องหัน + กันตัวละครขยับ)
+        ZeroMemory(lpvData, cbData);
+    }
+    return hr;
 }
 
 static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
@@ -650,7 +648,6 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
     if (g_ImGuiReady)
     {
-        UpdateSampCursor(g_InvOpen);
         ImGuiIO& io = ImGui::GetIO();
         io.MouseDrawCursor = g_InvOpen;
 
@@ -705,6 +702,21 @@ static DWORD WINAPI InitThread(LPVOID)
             MH_CreateHook(vtable[42], reinterpret_cast<void*>(&HookedEndScene), reinterpret_cast<void**>(&g_OrigEndScene));
             MH_CreateHook(vtable[16], reinterpret_cast<void*>(&HookedReset), reinterpret_cast<void**>(&g_OrigReset));
             MH_CreateHookApi(L"user32.dll", "SetCursorPos", reinterpret_cast<void*>(&HookedSetCursorPos), reinterpret_cast<void**>(&g_OrigSetCursorPos));
+
+            // Hook DirectInput8 GetDeviceState เพื่อล็อกกล้อง/ตัวละครขณะเปิดกระเป๋า (ปลอดภัย 100%)
+            IDirectInput8A* di = nullptr;
+            if (SUCCEEDED(DirectInput8Create(g_hModule, DIRECTINPUT_VERSION, IID_IDirectInput8A, reinterpret_cast<void**>(&di), nullptr)) && di)
+            {
+                IDirectInputDevice8A* diMouse = nullptr;
+                if (SUCCEEDED(di->CreateDevice(GUID_SysMouse, &diMouse, nullptr)) && diMouse)
+                {
+                    void** diVtable = *reinterpret_cast<void***>(diMouse);
+                    MH_CreateHook(diVtable[9], reinterpret_cast<void*>(&HookedGetDeviceState), reinterpret_cast<void**>(&g_OrigGetDeviceState));
+                    diMouse->Release();
+                }
+                di->Release();
+            }
+
             MH_STATUS st = MH_EnableHook(MH_ALL_HOOKS);
             LogMsg("Hooks enabled (status=%d), EndScene=%p Reset=%p", (int)st, vtable[42], vtable[16]);
             dummyDev->Release();

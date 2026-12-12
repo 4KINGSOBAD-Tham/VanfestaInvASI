@@ -77,4 +77,6 @@ target_link_libraries(VanfestaInv PRIVATE
     rakhook::rakhook
     minhook
     d3d9
+    dinput8
+    dxguid
 )
