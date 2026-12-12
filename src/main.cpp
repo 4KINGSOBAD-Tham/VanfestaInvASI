@@ -405,13 +405,23 @@ static void RenderInventoryUI()
 static void InitRakHookIfReady()
 {
     if (g_RakHookReady) return;
-    static bool s_LoggedFail = false;
+    static ULONGLONG s_LastFailLog = 0;
+    static int s_FailLogCount = 0;
     if (!rh::initialize())
     {
-        if (!s_LoggedFail)
+        ULONGLONG now = GetTickCount64();
+        if (s_FailLogCount < 6 && now - s_LastFailLog >= 2000)
         {
-            s_LoggedFail = true;
-            LogMsg("rh::initialize() returned FALSE (samp.dll base=%p)", GetModuleHandleA("samp.dll"));
+            s_LastFailLog = now;
+            s_FailLogCount++;
+            rh::versions.update();
+            auto base = rh::versions.base();
+            bool valid = rh::versions.valid();
+            uintptr_t samp_info = (base && valid) ? *reinterpret_cast<uintptr_t*>(base + rh::versions.get().samp_info) : 0;
+            uintptr_t rakclient = (samp_info) ? *reinterpret_cast<uintptr_t*>(samp_info + rh::versions.get().rakclient_interface) : 0;
+            bool mh = rakhook::wrappers::minhook::initialize();
+            LogMsg("rh::init FAIL #%d: base=%p valid=%d samp_info=%p rakclient=%p mh=%d",
+                s_FailLogCount, (void*)base, (int)valid, (void*)samp_info, (void*)rakclient, (int)mh);
         }
         return;
     }
