@@ -1,6 +1,7 @@
 #include <Windows.h>
 #include <d3d9.h>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -92,6 +93,18 @@ using SetCursorPos_t = BOOL(WINAPI*)(int, int);
 static EndScene_t     g_OrigEndScene     = nullptr;
 static Reset_t        g_OrigReset        = nullptr;
 static SetCursorPos_t g_OrigSetCursorPos = nullptr;
+
+static void LogMsg(const char* fmt, ...)
+{
+    FILE* f = fopen("VanfestaInv.log", "a");
+    if (!f) return;
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(f, fmt, args);
+    va_end(args);
+    fprintf(f, "\n");
+    fclose(f);
+}
 
 // -------------------------------------------------------------------------
 // Helpers
@@ -392,7 +405,17 @@ static void RenderInventoryUI()
 static void InitRakHookIfReady()
 {
     if (g_RakHookReady) return;
-    if (!rh::initialize()) return;
+    static bool s_LoggedFail = false;
+    if (!rh::initialize())
+    {
+        if (!s_LoggedFail)
+        {
+            s_LoggedFail = true;
+            LogMsg("rh::initialize() returned FALSE (samp.dll base=%p)", GetModuleHandleA("samp.dll"));
+        }
+        return;
+    }
+    LogMsg("rh::initialize() SUCCESS! samp.dll base=%p", GetModuleHandleA("samp.dll"));
 
     rh::on_receive_packet += [](Packet* p) -> bool {
         if (!p || !p->data || p->length == 0) return true;
@@ -534,6 +557,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
         if (now - g_LastHelloTick >= 2000)
         {
             g_LastHelloTick = now;
+            LogMsg("Sending INV_C2S_HELLO...");
             SendInvPacket(INV_C2S_HELLO);
         }
     }
@@ -594,7 +618,8 @@ static DWORD WINAPI InitThread(LPVOID)
             MH_CreateHook(vtable[42], reinterpret_cast<void*>(&HookedEndScene), reinterpret_cast<void**>(&g_OrigEndScene));
             MH_CreateHook(vtable[16], reinterpret_cast<void*>(&HookedReset), reinterpret_cast<void**>(&g_OrigReset));
             MH_CreateHookApi(L"user32.dll", "SetCursorPos", reinterpret_cast<void*>(&HookedSetCursorPos), reinterpret_cast<void**>(&g_OrigSetCursorPos));
-            MH_EnableHook(MH_ALL_HOOKS);
+            MH_STATUS st = MH_EnableHook(MH_ALL_HOOKS);
+            LogMsg("Hooks enabled (status=%d), EndScene=%p Reset=%p", (int)st, vtable[42], vtable[16]);
             dummyDev->Release();
         }
         d3d->Release();
@@ -611,6 +636,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
     {
         g_hModule = hModule;
         DisableThreadLibraryCalls(hModule);
+        FILE* f = fopen("VanfestaInv.log", "w");
+        if (f) { fprintf(f, "VanfestaInv.asi DLL_PROCESS_ATTACH\n"); fclose(f); }
         CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr);
     }
     return TRUE;
