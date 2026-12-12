@@ -250,9 +250,11 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
     {
         g_SelSlot = slotIdx;
+        LogMsg("[UI] LeftClick slot=%d item=%d amt=%d", slotIdx, slot.itemId, slot.amount);
     }
     if (hasItem && hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
     {
+        LogMsg("[UI] DoubleClick USE slot=%d", slotIdx);
         SendInvPacket(INV_C2S_USE_SLOT, slotIdx);
     }
 
@@ -265,17 +267,20 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
         ImGui::Separator();
         if (ImGui::MenuItem("ใช้งานไอเท็ม"))
         {
+            LogMsg("[UI] CtxMenu USE slot=%d", slotIdx);
             SendInvPacket(INV_C2S_USE_SLOT, slotIdx);
             ImGui::CloseCurrentPopup();
         }
         if (ImGui::MenuItem("ส่งให้ผู้เล่นอื่น"))
         {
+            LogMsg("[UI] CtxMenu GIVE slot=%d", slotIdx);
             g_InvOpen = false;
             ImGui::CloseCurrentPopup();
             SendInvPacket(INV_C2S_GIVE_SLOT, slotIdx);
         }
         if (ImGui::MenuItem("ทิ้ง 1 ชิ้น"))
         {
+            LogMsg("[UI] CtxMenu DROP slot=%d", slotIdx);
             SendInvPacket(INV_C2S_DROP_SLOT, slotIdx);
             ImGui::CloseCurrentPopup();
         }
@@ -401,6 +406,7 @@ static void RenderInventoryUI()
         ImGui::SetCursorScreenPos(ImVec2(winPos.x + (868.0f / 1024.0f) * texSize, winPos.y + (292.0f / 1024.0f) * texSize));
         if (ImGui::Button("X", ImVec2(24.0f, 22.0f)))
         {
+            LogMsg("[UI] Close Button X clicked");
             g_InvOpen = false;
             SendInvPacket(INV_C2S_CLOSE);
         }
@@ -439,17 +445,20 @@ static void RenderInventoryUI()
             ImGui::SetCursorScreenPos(ImVec2(barX + barW - 258.0f, barY + 5.0f));
             if (ImGui::Button("ใช้งาน", ImVec2(76.0f, 26.0f)))
             {
+                LogMsg("[UI] BarBtn USE slot=%d", g_SelSlot);
                 SendInvPacket(INV_C2S_USE_SLOT, g_SelSlot);
             }
             ImGui::SameLine();
             if (ImGui::Button("ส่งให้ผู้เล่น", ImVec2(88.0f, 26.0f)))
             {
+                LogMsg("[UI] BarBtn GIVE slot=%d", g_SelSlot);
                 g_InvOpen = false;
                 SendInvPacket(INV_C2S_GIVE_SLOT, g_SelSlot);
             }
             ImGui::SameLine();
             if (ImGui::Button("ทิ้ง 1 ชิ้น", ImVec2(76.0f, 26.0f)))
             {
+                LogMsg("[UI] BarBtn DROP slot=%d", g_SelSlot);
                 SendInvPacket(INV_C2S_DROP_SLOT, g_SelSlot);
             }
         }
@@ -537,11 +546,17 @@ static void InitRakHookIfReady()
                 }
                 if (subId == INV_S2C_OPEN)
                 {
+                    LogMsg("[PKT] S2C_OPEN received (g_InvOpen was %d)", (int)g_InvOpen);
                     g_InvOpen = true;
+                }
+                else
+                {
+                    LogMsg("[PKT] S2C_SYNC received (g_InvOpen=%d)", (int)g_InvOpen);
                 }
             }
             else if (subId == INV_S2C_CLOSE)
             {
+                LogMsg("[PKT] S2C_CLOSE received");
                 g_InvOpen = false;
             }
             return false;
@@ -669,13 +684,18 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
             {
                 g_SelSlot = -1;
                 g_BagSessionId++;
+                LogMsg("[STATE] Inv OPENED (session=%d, WantCaptureMouse=%d, MouseDown0=%d, MouseDown1=%d)",
+                    g_BagSessionId, (int)io.WantCaptureMouse, (int)io.MouseDown[0], (int)io.MouseDown[1]);
             }
             else
             {
-                if (GetCapture() == g_hWnd) ReleaseCapture();
+                HWND cap = GetCapture();
+                if (cap == g_hWnd) ReleaseCapture();
                 io.ClearInputKeys();
                 io.AddMouseButtonEvent(0, false);
                 io.AddMouseButtonEvent(1, false);
+                LogMsg("[STATE] Inv CLOSED (session=%d, prevCapture=%p, g_hWnd=%p)",
+                    g_BagSessionId, (void*)cap, (void*)g_hWnd);
             }
         }
 
