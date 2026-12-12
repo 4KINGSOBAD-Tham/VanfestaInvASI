@@ -1,0 +1,614 @@
+#include <Windows.h>
+#include <d3d9.h>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <array>
+
+#include <MinHook.h>
+#include "RakHook/rakhook.hpp"
+#include "RakHook/wrappers/minhook.hpp"
+#include "RakNet/BitStream.h"
+
+#include "imgui.h"
+#include "imgui_impl_dx9.h"
+#include "imgui_impl_win32.h"
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+using rh = rakhook::hooker<rakhook::wrappers::minhook>;
+
+// -------------------------------------------------------------------------
+// Protocol Constants (ตรงกับ modules/inventory.inc ฝั่ง Pawn)
+// -------------------------------------------------------------------------
+static constexpr uint8_t VF_INV_PACKET_ID = 220;
+static constexpr uint8_t INV_S2C_OPEN     = 1;
+static constexpr uint8_t INV_S2C_SYNC     = 2;
+static constexpr uint8_t INV_S2C_CLOSE    = 3;
+
+static constexpr uint8_t INV_C2S_HELLO      = 1;
+static constexpr uint8_t INV_C2S_REQ_TOGGLE = 2;
+static constexpr uint8_t INV_C2S_MOVE_SLOT  = 3;
+static constexpr uint8_t INV_C2S_USE_SLOT   = 4;
+static constexpr uint8_t INV_C2S_DROP_SLOT  = 5;
+static constexpr uint8_t INV_C2S_CLOSE      = 6;
+static constexpr uint8_t INV_C2S_GIVE_SLOT  = 7;
+
+static constexpr int MAX_INV_SLOTS    = 36;
+static constexpr int INV_HOTBAR_SLOTS = 6;
+
+// -------------------------------------------------------------------------
+// Item Metadata (ภาษาไทยเต็มรูปแบบบน ImGui)
+// -------------------------------------------------------------------------
+struct ItemMeta {
+    const char* name;
+    const char* desc;
+    const char* iconFile;
+    ImU32 badgeColor;
+};
+
+static const ItemMeta g_Items[] = {
+    { "ว่าง",       "",                                "",                        IM_COL32(0, 0, 0, 0)       }, // 0
+    { "เบอร์เกอร์", "ฟื้นฟูค่าอาหาร +40%",             "VanfestaInv\\icons\\burger.png", IM_COL32(245, 158, 11, 255) }, // 1
+    { "น้ำดื่ม",    "ฟื้นฟูค่าน้ำ +40%",               "VanfestaInv\\icons\\water.png",  IM_COL32(56, 189, 248, 255) }, // 2
+    { "เงินสด",     "กดใช้เพื่อนำเงินเข้ากระเป๋าตังค์", "VanfestaInv\\icons\\money.png",  IM_COL32(52, 211, 153, 255) }, // 3
+};
+static constexpr int NUM_ITEM_TYPES = sizeof(g_Items) / sizeof(g_Items[0]);
+
+struct InvSlot {
+    uint16_t itemId = 0;
+    int32_t  amount = 0;
+};
+
+// -------------------------------------------------------------------------
+// Global State
+// -------------------------------------------------------------------------
+static HMODULE g_hModule = nullptr;
+static HWND    g_hWnd    = nullptr;
+static WNDPROC g_OrigWndProc = nullptr;
+static IDirect3DDevice9* g_pDevice = nullptr;
+
+static bool g_ImGuiReady   = false;
+static bool g_RakHookReady = false;
+static bool g_SentHello    = false;
+static bool g_InvOpen      = false;
+static int  g_SelSlot      = -1;
+
+static std::mutex g_InvMutex;
+static std::array<InvSlot, MAX_INV_SLOTS> g_Slots{};
+static std::array<IDirect3DTexture9*, NUM_ITEM_TYPES> g_ItemTextures{};
+
+// Hook Typedefs
+using EndScene_t     = HRESULT(APIENTRY*)(IDirect3DDevice9*);
+using Reset_t        = HRESULT(APIENTRY*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+using SetCursorPos_t = BOOL(WINAPI*)(int, int);
+
+static EndScene_t     g_OrigEndScene     = nullptr;
+static Reset_t        g_OrigReset        = nullptr;
+static SetCursorPos_t g_OrigSetCursorPos = nullptr;
+
+// -------------------------------------------------------------------------
+// Helpers
+// -------------------------------------------------------------------------
+static void SendInvPacket(uint8_t subId, int arg1 = -1, int arg2 = -1)
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_INV_PACKET_ID);
+    bs.Write(subId);
+    if (arg1 >= 0) bs.Write(static_cast<uint8_t>(arg1));
+    if (arg2 >= 0) bs.Write(static_cast<uint8_t>(arg2));
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static IDirect3DTexture9* LoadPngTexture(IDirect3DDevice9* device, const char* path)
+{
+    if (!device || !path || !path[0]) return nullptr;
+
+    int w = 0, h = 0, channels = 0;
+    unsigned char* rgba = stbi_load(path, &w, &h, &channels, 4);
+    if (!rgba) return nullptr;
+
+    IDirect3DTexture9* tex = nullptr;
+    if (FAILED(device->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr)) || !tex)
+    {
+        stbi_image_free(rgba);
+        return nullptr;
+    }
+
+    D3DLOCKED_RECT rect{};
+    if (SUCCEEDED(tex->LockRect(0, &rect, nullptr, 0)))
+    {
+        for (int y = 0; y < h; ++y)
+        {
+            uint8_t* dst = static_cast<uint8_t*>(rect.pBits) + y * rect.Pitch;
+            const uint8_t* src = rgba + y * w * 4;
+            for (int x = 0; x < w; ++x)
+            {
+                dst[x * 4 + 0] = src[x * 4 + 2]; // B
+                dst[x * 4 + 1] = src[x * 4 + 1]; // G
+                dst[x * 4 + 2] = src[x * 4 + 0]; // R
+                dst[x * 4 + 3] = src[x * 4 + 3]; // A
+            }
+        }
+        tex->UnlockRect(0);
+    }
+
+    stbi_image_free(rgba);
+    return tex;
+}
+
+static void LoadAllIcons(IDirect3DDevice9* device)
+{
+    for (int i = 1; i < NUM_ITEM_TYPES; ++i)
+    {
+        if (!g_ItemTextures[i])
+        {
+            g_ItemTextures[i] = LoadPngTexture(device, g_Items[i].iconFile);
+        }
+    }
+}
+
+static void ApplyVanfestaStyle()
+{
+    ImGuiStyle& s = ImGui::GetStyle();
+    s.WindowRounding    = 12.0f;
+    s.ChildRounding     = 10.0f;
+    s.FrameRounding     = 8.0f;
+    s.PopupRounding     = 8.0f;
+    s.GrabRounding      = 6.0f;
+    s.WindowBorderSize  = 1.2f;
+    s.FrameBorderSize   = 1.0f;
+    s.WindowPadding     = ImVec2(16.0f, 14.0f);
+    s.ItemSpacing       = ImVec2(8.0f, 8.0f);
+
+    ImVec4* c = s.Colors;
+    c[ImGuiCol_WindowBg]         = ImVec4(0.055f, 0.086f, 0.106f, 0.95f); // #0E161B
+    c[ImGuiCol_ChildBg]          = ImVec4(0.082f, 0.125f, 0.153f, 0.90f); // #152027
+    c[ImGuiCol_Border]           = ImVec4(0.204f, 0.827f, 0.600f, 0.35f); // Emerald border
+    c[ImGuiCol_TitleBg]          = ImVec4(0.055f, 0.086f, 0.106f, 1.00f);
+    c[ImGuiCol_TitleBgActive]    = ImVec4(0.075f, 0.130f, 0.150f, 1.00f);
+    c[ImGuiCol_Text]             = ImVec4(0.941f, 0.961f, 0.976f, 1.00f);
+    c[ImGuiCol_TextDisabled]     = ImVec4(0.580f, 0.639f, 0.722f, 1.00f);
+    c[ImGuiCol_Button]           = ImVec4(0.118f, 0.176f, 0.216f, 1.00f);
+    c[ImGuiCol_ButtonHovered]    = ImVec4(0.165f, 0.255f, 0.306f, 1.00f);
+    c[ImGuiCol_ButtonActive]     = ImVec4(0.204f, 0.827f, 0.600f, 0.45f);
+    c[ImGuiCol_FrameBg]          = ImVec4(0.094f, 0.141f, 0.173f, 1.00f);
+    c[ImGuiCol_DragDropTarget]   = ImVec4(0.204f, 0.827f, 0.600f, 1.00f);
+}
+
+static void DrawSlot(int slotIdx, const ImVec2& size, bool isHotbar)
+{
+    InvSlot slot{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        slot = g_Slots[slotIdx];
+    }
+
+    const bool hasItem = (slot.itemId > 0 && slot.itemId < NUM_ITEM_TYPES && slot.amount > 0);
+    const bool isSelected = (g_SelSlot == slotIdx);
+
+    ImGui::PushID(slotIdx);
+
+    ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImVec2 p1 = ImVec2(p0.x + size.x, p0.y + size.y);
+
+    ImGui::InvisibleButton("##slot", size);
+    const bool hovered = ImGui::IsItemHovered();
+
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+    {
+        g_SelSlot = slotIdx;
+    }
+    if (hasItem && hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+    {
+        SendInvPacket(INV_C2S_USE_SLOT, slotIdx);
+    }
+
+    // Drag Source
+    if (hasItem && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
+    {
+        ImGui::SetDragDropPayload("VF_INV_SLOT", &slotIdx, sizeof(int));
+        const ItemMeta& meta = g_Items[slot.itemId];
+        if (g_ItemTextures[slot.itemId])
+        {
+            ImGui::Image((ImTextureID)(intptr_t)g_ItemTextures[slot.itemId], ImVec2(40, 40));
+            ImGui::SameLine();
+        }
+        ImGui::Text("%s x%d", meta.name, slot.amount);
+        ImGui::EndDragDropSource();
+    }
+
+    // Drop Target
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("VF_INV_SLOT"))
+        {
+            int fromSlot = *static_cast<const int*>(payload->Data);
+            if (fromSlot != slotIdx && fromSlot >= 0 && fromSlot < MAX_INV_SLOTS)
+            {
+                SendInvPacket(INV_C2S_MOVE_SLOT, fromSlot, slotIdx);
+                g_SelSlot = slotIdx;
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+
+    // Draw Slot Background & Border
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImU32 bgCol = hovered ? IM_COL32(34, 52, 64, 235) : IM_COL32(22, 34, 42, 220);
+    ImU32 bdCol = isSelected ? IM_COL32(52, 211, 153, 255)
+                : (hovered ? IM_COL32(56, 189, 248, 190) : IM_COL32(51, 75, 89, 160));
+    float bdThick = isSelected ? 2.0f : 1.0f;
+
+    dl->AddRectFilled(p0, p1, bgCol, 8.0f);
+    dl->AddRect(p0, p1, bdCol, 8.0f, 0, bdThick);
+
+    // Hotbar Number Badge (1-6)
+    if (isHotbar)
+    {
+        char numBuf[4];
+        snprintf(numBuf, sizeof(numBuf), "%d", slotIdx + 1);
+        dl->AddRectFilled(ImVec2(p0.x + 4, p0.y + 4), ImVec2(p0.x + 20, p0.y + 20), IM_COL32(16, 185, 129, 200), 4.0f);
+        dl->AddText(ImVec2(p0.x + 8, p0.y + 4), IM_COL32(255, 255, 255, 255), numBuf);
+    }
+
+    // Draw Item Icon, Amount & Thai Name
+    if (hasItem)
+    {
+        const ItemMeta& meta = g_Items[slot.itemId];
+        float iconSize = size.x * 0.52f;
+        ImVec2 iconMin(p0.x + (size.x - iconSize) * 0.5f, p0.y + (size.y * 0.14f));
+        ImVec2 iconMax(iconMin.x + iconSize, iconMin.y + iconSize);
+
+        if (g_ItemTextures[slot.itemId])
+        {
+            dl->AddImage((ImTextureID)(intptr_t)g_ItemTextures[slot.itemId], iconMin, iconMax);
+        }
+        else
+        {
+            dl->AddCircleFilled(
+                ImVec2((iconMin.x + iconMax.x) * 0.5f, (iconMin.y + iconMax.y) * 0.5f),
+                iconSize * 0.42f, meta.badgeColor
+            );
+        }
+
+        // Amount (Top-Right)
+        char qtyBuf[16];
+        snprintf(qtyBuf, sizeof(qtyBuf), "x%d", slot.amount);
+        ImVec2 qtySz = ImGui::CalcTextSize(qtyBuf);
+        dl->AddText(ImVec2(p1.x - qtySz.x - 6.0f, p0.y + 4.0f), IM_COL32(248, 250, 252, 255), qtyBuf);
+
+        // Item Thai Name (Bottom-Center)
+        ImVec2 nameSz = ImGui::CalcTextSize(meta.name);
+        float nameX = p0.x + (size.x - nameSz.x) * 0.5f;
+        if (nameX < p0.x + 3.0f) nameX = p0.x + 3.0f;
+        dl->AddText(ImVec2(nameX, p1.y - nameSz.y - 4.0f), IM_COL32(226, 232, 240, 255), meta.name);
+    }
+
+    ImGui::PopID();
+}
+
+static void RenderInventoryUI()
+{
+    if (!g_InvOpen) return;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 520.0f), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar;
+    if (ImGui::Begin("##VanfestaInv", &g_InvOpen, flags))
+    {
+        // Header
+        ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "VANFESTA LEGACY");
+        ImGui::SameLine();
+        ImGui::TextDisabled("| กระเป๋าส่วนตัว (ลากวางเพื่อย้าย • ดับเบิลคลิกเพื่อใช้)");
+        ImGui::SameLine(ImGui::GetWindowWidth() - 42.0f);
+        if (ImGui::Button("X", ImVec2(26.0f, 24.0f)))
+        {
+            g_InvOpen = false;
+            SendInvPacket(INV_C2S_CLOSE);
+        }
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        // Left: Hotbar (6 slots)
+        ImGui::BeginChild("##HotbarPane", ImVec2(92.0f, 404.0f), true);
+        ImGui::TextDisabled("ช่องด่วน");
+        for (int i = 0; i < INV_HOTBAR_SLOTS; ++i)
+        {
+            DrawSlot(i, ImVec2(68.0f, 58.0f), true);
+        }
+        ImGui::EndChild();
+
+        ImGui::SameLine();
+
+        // Right: Main Grid (6x5 = 30 slots)
+        ImGui::BeginChild("##GridPane", ImVec2(506.0f, 404.0f), true);
+        ImGui::TextDisabled("ช่องเก็บของหลัก (30 ช่อง)");
+        for (int row = 0; row < 5; ++row)
+        {
+            for (int col = 0; col < 6; ++col)
+            {
+                int slotIdx = INV_HOTBAR_SLOTS + row * 6 + col;
+                DrawSlot(slotIdx, ImVec2(74.0f, 68.0f), false);
+                if (col < 5) ImGui::SameLine();
+            }
+        }
+        ImGui::EndChild();
+
+        ImGui::Spacing();
+
+        // Bottom Action Bar
+        InvSlot sel{};
+        if (g_SelSlot >= 0 && g_SelSlot < MAX_INV_SLOTS)
+        {
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            sel = g_Slots[g_SelSlot];
+        }
+
+        if (sel.itemId > 0 && sel.itemId < NUM_ITEM_TYPES && sel.amount > 0)
+        {
+            const ItemMeta& meta = g_Items[sel.itemId];
+            ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s (x%d)", meta.name, sel.amount);
+            ImGui::SameLine();
+            ImGui::TextDisabled("- %s", meta.desc);
+
+            ImGui::SameLine(ImGui::GetWindowWidth() - 275.0f);
+            if (ImGui::Button("ใช้งาน", ImVec2(78.0f, 28.0f)))
+            {
+                SendInvPacket(INV_C2S_USE_SLOT, g_SelSlot);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("ส่งให้ผู้เล่น", ImVec2(92.0f, 28.0f)))
+            {
+                g_InvOpen = false;
+                SendInvPacket(INV_C2S_GIVE_SLOT, g_SelSlot);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("ทิ้ง 1 ชิ้น", ImVec2(78.0f, 28.0f)))
+            {
+                SendInvPacket(INV_C2S_DROP_SLOT, g_SelSlot);
+            }
+        }
+        else
+        {
+            ImGui::TextDisabled("เลือกไอเท็มเพื่อดูรายละเอียด หรือลากไอเท็มไปวางช่องอื่นได้เลย");
+        }
+    }
+    ImGui::End();
+}
+
+// -------------------------------------------------------------------------
+// RakHook Setup
+// -------------------------------------------------------------------------
+static void InitRakHookIfReady()
+{
+    if (g_RakHookReady) return;
+    if (!rh::initialize()) return;
+
+    rh::on_receive_packet += [](Packet* p) -> bool {
+        if (!p || !p->data || p->length == 0) return true;
+        uint8_t pid = p->data[0];
+
+        // ID_CONNECTION_REQUEST_ACCEPTED = 34
+        if (pid == 34 && !g_SentHello)
+        {
+            g_SentHello = true;
+            SendInvPacket(INV_C2S_HELLO);
+            return true;
+        }
+
+        if (pid == VF_INV_PACKET_ID && p->length >= 2)
+        {
+            if (!g_SentHello)
+            {
+                g_SentHello = true;
+                SendInvPacket(INV_C2S_HELLO);
+            }
+
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, subId = 0;
+            bs.Read(dummyPid);
+            bs.Read(subId);
+
+            if (subId == INV_S2C_OPEN || subId == INV_S2C_SYNC)
+            {
+                std::lock_guard<std::mutex> lk(g_InvMutex);
+                for (int i = 0; i < MAX_INV_SLOTS; ++i)
+                {
+                    uint16_t itemId = 0;
+                    int32_t amt = 0;
+                    bs.Read(itemId);
+                    bs.Read(amt);
+                    g_Slots[i].itemId = itemId;
+                    g_Slots[i].amount = amt;
+                }
+                if (subId == INV_S2C_OPEN)
+                {
+                    g_InvOpen = true;
+                }
+            }
+            else if (subId == INV_S2C_CLOSE)
+            {
+                g_InvOpen = false;
+            }
+            return false;
+        }
+
+        return true;
+    };
+
+    g_RakHookReady = true;
+    // เผื่อกรณีโหลด ASI หลังเชื่อมต่อแล้ว
+    if (!g_SentHello)
+    {
+        g_SentHello = true;
+        SendInvPacket(INV_C2S_HELLO);
+    }
+}
+
+// -------------------------------------------------------------------------
+// Window & D3D9 Hooks
+// -------------------------------------------------------------------------
+static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (g_InvOpen)
+    {
+        if (msg == WM_KEYDOWN && wParam == VK_ESCAPE)
+        {
+            g_InvOpen = false;
+            SendInvPacket(INV_C2S_CLOSE);
+            return TRUE;
+        }
+
+        ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam);
+
+        switch (msg)
+        {
+            case WM_MOUSEMOVE:
+            case WM_LBUTTONDOWN:
+            case WM_LBUTTONUP:
+            case WM_LBUTTONDBLCLK:
+            case WM_RBUTTONDOWN:
+            case WM_RBUTTONUP:
+            case WM_MBUTTONDOWN:
+            case WM_MBUTTONUP:
+            case WM_MOUSEWHEEL:
+            case WM_KEYDOWN:
+            case WM_KEYUP:
+            case WM_CHAR:
+                return TRUE;
+        }
+    }
+    return CallWindowProcA(g_OrigWndProc, hwnd, msg, wParam, lParam);
+}
+
+static BOOL WINAPI HookedSetCursorPos(int X, int Y)
+{
+    if (g_InvOpen) return TRUE;
+    return g_OrigSetCursorPos(X, Y);
+}
+
+static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
+{
+    if (!g_ImGuiReady)
+    {
+        g_pDevice = device;
+        D3DDEVICE_CREATION_PARAMETERS params{};
+        if (SUCCEEDED(device->GetCreationParameters(&params)) && params.hFocusWindow)
+        {
+            g_hWnd = params.hFocusWindow;
+            g_OrigWndProc = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(HookedWndProc))
+            );
+
+            ImGui::CreateContext();
+            ImGuiIO& io = ImGui::GetIO();
+            io.IniFilename = nullptr;
+
+            // โหลดฟอนต์ภาษาไทย (กำหนดเองได้ใน VanfestaInv\font.ttf หรือใช้ Tahoma/LeelawUI ของ Windows)
+            const ImWchar* thaiRanges = io.Fonts->GetGlyphRangesThai();
+            ImFont* font = nullptr;
+            if (GetFileAttributesA("VanfestaInv\\font.ttf") != INVALID_FILE_ATTRIBUTES)
+                font = io.Fonts->AddFontFromFileTTF("VanfestaInv\\font.ttf", 16.0f, nullptr, thaiRanges);
+            else if (GetFileAttributesA("C:\\Windows\\Fonts\\tahoma.ttf") != INVALID_FILE_ATTRIBUTES)
+                font = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\tahoma.ttf", 16.0f, nullptr, thaiRanges);
+            else if (GetFileAttributesA("C:\\Windows\\Fonts\\LeelawUI.ttf") != INVALID_FILE_ATTRIBUTES)
+                font = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\LeelawUI.ttf", 16.0f, nullptr, thaiRanges);
+
+            if (!font) io.Fonts->AddFontDefault();
+
+            ApplyVanfestaStyle();
+            ImGui_ImplWin32_Init(g_hWnd);
+            ImGui_ImplDX9_Init(device);
+            LoadAllIcons(device);
+
+            g_ImGuiReady = true;
+        }
+    }
+
+    InitRakHookIfReady();
+
+    if (g_ImGuiReady)
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        io.MouseDrawCursor = g_InvOpen;
+
+        if (g_InvOpen)
+        {
+            ImGui_ImplDX9_NewFrame();
+            ImGui_ImplWin32_NewFrame();
+            ImGui::NewFrame();
+
+            RenderInventoryUI();
+
+            ImGui::EndFrame();
+            ImGui::Render();
+            ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+        }
+    }
+
+    return g_OrigEndScene(device);
+}
+
+static HRESULT APIENTRY HookedReset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* pPresentationParameters)
+{
+    if (g_ImGuiReady) ImGui_ImplDX9_InvalidateDeviceObjects();
+    HRESULT hr = g_OrigReset(device, pPresentationParameters);
+    if (SUCCEEDED(hr) && g_ImGuiReady) ImGui_ImplDX9_CreateDeviceObjects();
+    return hr;
+}
+
+static DWORD WINAPI InitThread(LPVOID)
+{
+    while (!GetModuleHandleA("d3d9.dll") || !GetModuleHandleA("samp.dll"))
+        Sleep(100);
+
+    // สร้าง Dummy D3D9 Device เพื่ออ่าน VTable ของ EndScene (42) และ Reset (16)
+    WNDCLASSEXA wc{ sizeof(WNDCLASSEXA), CS_CLASSDC, DefWindowProcA, 0, 0, g_hModule, nullptr, nullptr, nullptr, nullptr, "VFDummyD3D9", nullptr };
+    RegisterClassExA(&wc);
+    HWND dummyHwnd = CreateWindowExA(0, wc.lpszClassName, "", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr);
+
+    IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    if (d3d)
+    {
+        D3DPRESENT_PARAMETERS d3dpp{};
+        d3dpp.Windowed = TRUE;
+        d3dpp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+        d3dpp.hDeviceWindow = dummyHwnd;
+
+        IDirect3DDevice9* dummyDev = nullptr;
+        if (SUCCEEDED(d3d->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, dummyHwnd, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &d3dpp, &dummyDev)) && dummyDev)
+        {
+            void** vtable = *reinterpret_cast<void***>(dummyDev);
+            MH_Initialize();
+            MH_CreateHook(vtable[42], reinterpret_cast<void*>(&HookedEndScene), reinterpret_cast<void**>(&g_OrigEndScene));
+            MH_CreateHook(vtable[16], reinterpret_cast<void*>(&HookedReset), reinterpret_cast<void**>(&g_OrigReset));
+            MH_CreateHookApi(L"user32.dll", "SetCursorPos", reinterpret_cast<void*>(&HookedSetCursorPos), reinterpret_cast<void**>(&g_OrigSetCursorPos));
+            MH_EnableHook(MH_ALL_HOOKS);
+            dummyDev->Release();
+        }
+        d3d->Release();
+    }
+
+    DestroyWindow(dummyHwnd);
+    UnregisterClassA(wc.lpszClassName, wc.hInstance);
+    return 0;
+}
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
+{
+    if (reason == DLL_PROCESS_ATTACH)
+    {
+        g_hModule = hModule;
+        DisableThreadLibraryCalls(hModule);
+        CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr);
+    }
+    return TRUE;
+}
