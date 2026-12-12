@@ -31,7 +31,8 @@ using rh = rakhook::hooker<rakhook::wrappers::minhook>;
 // -------------------------------------------------------------------------
 // Protocol Constants (ตรงกับ modules/inventory.inc ฝั่ง Pawn)
 // -------------------------------------------------------------------------
-static constexpr uint8_t VF_INV_PACKET_ID = 220;
+static constexpr uint8_t VF_INV_PACKET_ID    = 220;
+static constexpr uint8_t VF_SPEEDO_PACKET_ID = 221;
 static constexpr uint8_t INV_S2C_OPEN     = 1;
 static constexpr uint8_t INV_S2C_SYNC     = 2;
 static constexpr uint8_t INV_S2C_CLOSE    = 3;
@@ -61,6 +62,17 @@ struct ItemMeta {
 struct InvSlot {
     uint16_t itemId = 0;
     int32_t  amount = 0;
+};
+
+struct SpeedoState {
+    bool        active    = false;
+    uint16_t    speed     = 0;
+    uint8_t     gear      = 0;
+    uint16_t    rpm       = 850;
+    uint8_t     fuel      = 100;
+    uint8_t     healthPct = 100;
+    uint8_t     flags     = 0; // bit0=engine, bit1=locked, bit2=lights
+    std::string vehName   = "Vehicle";
 };
 
 // -------------------------------------------------------------------------
@@ -93,6 +105,15 @@ static std::unordered_map<uint16_t, ItemMeta> g_ItemRegistry = {
 };
 static std::unordered_map<std::string, IDirect3DTexture9*> g_IconCache;
 static IDirect3DTexture9* g_MainBgTexture = nullptr;
+static IDirect3DTexture9* g_SpeedoBgTexture = nullptr;
+static ImFont* g_BigFont = nullptr;
+
+static SpeedoState g_Speedo{};
+static float g_SpeedoAlpha = 0.0f;
+static float g_SmoothSpeed = 0.0f;
+static float g_SmoothRpm   = 850.0f;
+static float g_SmoothFuel  = 100.0f;
+static float g_SmoothHp    = 100.0f;
 
 // Hook Typedefs
 using EndScene_t       = HRESULT(APIENTRY*)(IDirect3DDevice9*);
@@ -195,6 +216,10 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     if (!g_MainBgTexture)
     {
         g_MainBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\main.png");
+    }
+    if (!g_SpeedoBgTexture)
+    {
+        g_SpeedoBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\speedo_bg.png");
     }
 }
 
@@ -545,10 +570,134 @@ static void RenderInventoryUI()
                 SendInvPacket(INV_C2S_DROP_SLOT, g_SelSlot);
             }
         }
-    }
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopID();
+}
+
+static void RenderSpeedometerUI()
+{
+    SpeedoState st{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        st = g_Speedo;
+    }
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+
+    float targetAlpha = st.active ? 1.0f : 0.0f;
+    g_SpeedoAlpha += (targetAlpha - g_SpeedoAlpha) * (std::min)(1.0f, dt * 10.0f);
+    if (g_SpeedoAlpha < 0.01f && !st.active) return;
+
+    g_SmoothSpeed += (static_cast<float>(st.speed) - g_SmoothSpeed) * (std::min)(1.0f, dt * 14.0f);
+    g_SmoothRpm   += (static_cast<float>(st.rpm) - g_SmoothRpm) * (std::min)(1.0f, dt * 12.0f);
+    g_SmoothFuel  += (static_cast<float>(st.fuel) - g_SmoothFuel) * (std::min)(1.0f, dt * 8.0f);
+    g_SmoothHp    += (static_cast<float>(st.healthPct) - g_SmoothHp) * (std::min)(1.0f, dt * 8.0f);
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    float w = vp->Size.x * 0.36f;
+    if (w < 380.0f) w = 380.0f;
+    if (w > 540.0f) w = 540.0f;
+    float h = w * (368.0f / 1024.0f);
+
+    ImVec2 winPos((vp->Size.x - w) * 0.5f, vp->Size.y - h - 16.0f);
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoTitleBar
+                           | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar
+                           | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_SpeedoAlpha);
+    if (ImGui::Begin("##VanfestaSpeedo", nullptr, flags))
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p0 = winPos;
+        ImVec2 p1(p0.x + w, p0.y + h);
+        int a255 = static_cast<int>(255.0f * g_SpeedoAlpha);
+
+        if (g_SpeedoBgTexture)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)g_SpeedoBgTexture, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+        }
+        else
+        {
+            dl->AddRectFilled(p0, p1, IM_COL32(14, 22, 27, static_cast<int>(220 * g_SpeedoAlpha)), 18.0f);
+        }
+
+        // 1. SPEED (ซ้าย)
+        char spdBuf[16];
+        snprintf(spdBuf, sizeof(spdBuf), "%d", static_cast<int>(g_SmoothSpeed + 0.5f));
+        ImFont* numFont = g_BigFont ? g_BigFont : ImGui::GetFont();
+        float numSize = h * 0.28f;
+        ImVec2 spdSz = numFont->CalcTextSizeA(numSize, FLT_MAX, 0.0f, spdBuf);
+        dl->AddText(numFont, numSize,
+            ImVec2(p0.x + w * 0.210f - spdSz.x * 0.5f, p0.y + h * 0.475f - spdSz.y * 0.5f),
+            IM_COL32(255, 255, 255, a255), spdBuf);
+
+        // 2. ชื่อรถ (กลางบน แทน NULL)
+        ImVec2 nameSz = ImGui::CalcTextSize(st.vehName.c_str());
+        dl->AddText(ImVec2(p0.x + w * 0.500f - nameSz.x * 0.5f, p0.y + h * 0.255f - nameSz.y * 0.5f),
+            IM_COL32(226, 232, 240, a255), st.vehName.c_str());
+
+        // 3. สถานะ Lock (bit1) & Engine (bit0) กลางซ้าย
+        bool engineOn = (st.flags & 1) != 0;
+        bool locked   = (st.flags & 2) != 0;
+        if (locked)
+        {
+            dl->AddCircle(ImVec2(p0.x + w * 0.442f, p0.y + h * 0.453f), h * 0.056f, IM_COL32(14, 165, 233, a255), 24, 2.0f);
+        }
+        if (engineOn)
+        {
+            dl->AddCircle(ImVec2(p0.x + w * 0.442f, p0.y + h * 0.598f), h * 0.056f, IM_COL32(56, 189, 248, a255), 24, 2.0f);
+        }
+        else
+        {
+            dl->AddCircleFilled(ImVec2(p0.x + w * 0.442f, p0.y + h * 0.598f), h * 0.052f, IM_COL32(15, 23, 30, static_cast<int>(185 * g_SpeedoAlpha)), 24);
+        }
+
+        // 4. แถบแนวตั้ง C - H สภาพเครื่องยนต์ (กลางขวา)
+        float hpT = (std::max)(0.0f, (std::min)(1.0f, g_SmoothHp / 100.0f));
+        ImVec2 hpMin(p0.x + w * 0.550f, p0.y + h * 0.415f);
+        ImVec2 hpMax(p0.x + w * 0.562f, p0.y + h * 0.638f);
+        dl->AddRectFilled(hpMin, hpMax, IM_COL32(45, 58, 70, static_cast<int>(180 * g_SpeedoAlpha)), 3.0f);
+        float hpFillTop = hpMax.y - (hpMax.y - hpMin.y) * hpT;
+        ImU32 hpCol = (g_SmoothHp >= 50.0f) ? IM_COL32(14, 165, 233, a255)
+                    : ((g_SmoothHp >= 25.0f) ? IM_COL32(245, 158, 11, a255) : IM_COL32(239, 68, 68, a255));
+        if (hpT > 0.01f)
+            dl->AddRectFilled(ImVec2(hpMin.x, hpFillTop), hpMax, hpCol, 3.0f);
+
+        // 5. แถบแนวนอนน้ำมันรถ (กลางล่าง)
+        float fuelT = (std::max)(0.0f, (std::min)(1.0f, g_SmoothFuel / 100.0f));
+        ImVec2 fMin(p0.x + w * 0.418f, p0.y + h * 0.752f);
+        ImVec2 fMax(p0.x + w * 0.558f, p0.y + h * 0.798f);
+        dl->AddRectFilled(fMin, fMax, IM_COL32(35, 45, 55, static_cast<int>(200 * g_SpeedoAlpha)), 4.0f);
+        ImU32 fuelCol = (g_SmoothFuel > 20.0f) ? IM_COL32(14, 165, 233, a255) : IM_COL32(239, 68, 68, a255);
+        if (fuelT > 0.01f)
+            dl->AddRectFilled(fMin, ImVec2(fMin.x + (fMax.x - fMin.x) * fuelT, fMax.y), fuelCol, 4.0f);
+
+        // 6. GEAR (ขวา)
+        char gearBuf[8];
+        if (st.gear == 0) snprintf(gearBuf, sizeof(gearBuf), "N");
+        else if (st.gear == 255) snprintf(gearBuf, sizeof(gearBuf), "R");
+        else snprintf(gearBuf, sizeof(gearBuf), "%d", st.gear);
+        ImVec2 gearSz = numFont->CalcTextSizeA(numSize, FLT_MAX, 0.0f, gearBuf);
+        dl->AddText(numFont, numSize,
+            ImVec2(p0.x + w * 0.785f - gearSz.x * 0.5f, p0.y + h * 0.475f - gearSz.y * 0.5f),
+            IM_COL32(255, 255, 255, a255), gearBuf);
+
+        // 7. แถบ RPM ใต้ช่อง x1000
+        float rpmT = (std::max)(0.0f, (std::min)(1.0f, g_SmoothRpm / 8000.0f));
+        ImVec2 rMin(p0.x + w * 0.700f, p0.y + h * 0.742f);
+        ImVec2 rMax(p0.x + w * 0.840f, p0.y + h * 0.768f);
+        dl->AddRectFilled(rMin, rMax, IM_COL32(35, 45, 55, static_cast<int>(190 * g_SpeedoAlpha)), 3.0f);
+        ImU32 rpmCol = (g_SmoothRpm > 6400.0f) ? IM_COL32(239, 68, 68, a255) : IM_COL32(14, 165, 233, a255);
+        if (rpmT > 0.01f)
+            dl->AddRectFilled(rMin, ImVec2(rMin.x + (rMax.x - rMin.x) * rpmT, rMax.y), rpmCol, 3.0f);
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
 }
 
 // -------------------------------------------------------------------------
@@ -672,6 +821,35 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_SPEEDO_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, show = 0;
+            bs.Read(dummyPid);
+            bs.Read(show);
+
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            g_Speedo.active = (show != 0);
+            if (g_Speedo.active)
+            {
+                bs.Read(g_Speedo.speed);
+                bs.Read(g_Speedo.gear);
+                bs.Read(g_Speedo.rpm);
+                bs.Read(g_Speedo.fuel);
+                bs.Read(g_Speedo.healthPct);
+                bs.Read(g_Speedo.flags);
+
+                uint8_t nameLen = 0;
+                if (bs.Read(nameLen) && nameLen > 0)
+                {
+                    std::string vn(nameLen, '\0');
+                    bs.Read(&vn[0], nameLen);
+                    g_Speedo.vehName = vn;
+                }
+            }
+            return false;
+        }
+
         return true;
     };
 
@@ -765,6 +943,12 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
             if (!font) io.Fonts->AddFontDefault();
 
+            // ฟอนต์ตัวใหญ่สำหรับตัวเลข Speed และ Gear บนเข็มไมล์
+            if (GetFileAttributesA("C:\\Windows\\Fonts\\arialbd.ttf") != INVALID_FILE_ATTRIBUTES)
+                g_BigFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\arialbd.ttf", 48.0f);
+            else if (GetFileAttributesA("C:\\Windows\\Fonts\\tahomabd.ttf") != INVALID_FILE_ATTRIBUTES)
+                g_BigFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\tahomabd.ttf", 48.0f);
+
             ApplyVanfestaStyle();
             ImGui_ImplWin32_Init(g_hWnd);
             ImGui_ImplDX9_Init(device);
@@ -821,13 +1005,14 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
         io.MouseDrawCursor = g_InvOpen;
 
-        if (g_InvOpen)
+        if (g_InvOpen || g_Speedo.active || g_SpeedoAlpha > 0.01f)
         {
             g_NeedEmptyFrame = true;
             ImGui_ImplDX9_NewFrame();
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
 
+            RenderSpeedometerUI();
             RenderInventoryUI();
 
             ImGui::EndFrame();
