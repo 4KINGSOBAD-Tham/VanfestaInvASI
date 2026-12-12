@@ -84,7 +84,7 @@ static int  g_SelSlot      = -1;
 static std::mutex g_InvMutex;
 static std::array<InvSlot, MAX_INV_SLOTS> g_Slots{};
 static std::array<IDirect3DTexture9*, NUM_ITEM_TYPES> g_ItemTextures{};
-static IDirect3DTexture9* g_LogoTexture = nullptr;
+static IDirect3DTexture9* g_MainBgTexture = nullptr;
 
 // Hook Typedefs
 using EndScene_t     = HRESULT(APIENTRY*)(IDirect3DDevice9*);
@@ -167,9 +167,9 @@ static void LoadAllIcons(IDirect3DDevice9* device)
             g_ItemTextures[i] = LoadPngTexture(device, g_Items[i].iconFile);
         }
     }
-    if (!g_LogoTexture)
+    if (!g_MainBgTexture)
     {
-        g_LogoTexture = LoadPngTexture(device, "VanfestaInv\\icons\\logo.png");
+        g_MainBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\main.png");
     }
 }
 
@@ -201,7 +201,28 @@ static void ApplyVanfestaStyle()
     c[ImGuiCol_DragDropTarget]   = ImVec4(0.204f, 0.827f, 0.600f, 1.00f);
 }
 
-static void DrawSlot(int slotIdx, const ImVec2& size, bool isHotbar)
+static void GetSlotNormRect(int slot, float& nx, float& ny, float& nw, float& nh)
+{
+    if (slot < INV_HOTBAR_SLOTS)
+    {
+        nx = 118.0f / 1024.0f;
+        ny = (378.0f + static_cast<float>(slot) * 90.8f) / 1024.0f;
+        nw = 72.0f / 1024.0f;
+        nh = 72.0f / 1024.0f;
+    }
+    else
+    {
+        int idx = slot - INV_HOTBAR_SLOTS;
+        int col = idx % 6;
+        int row = idx / 6;
+        nx = (268.0f + static_cast<float>(col) * 104.6f) / 1024.0f;
+        ny = (372.0f + static_cast<float>(row) * 117.6f) / 1024.0f;
+        nw = 82.0f / 1024.0f;
+        nh = 96.0f / 1024.0f;
+    }
+}
+
+static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
 {
     InvSlot slot{};
     {
@@ -213,10 +234,9 @@ static void DrawSlot(int slotIdx, const ImVec2& size, bool isHotbar)
     const bool isSelected = (g_SelSlot == slotIdx);
 
     ImGui::PushID(slotIdx);
+    ImGui::SetCursorScreenPos(p0);
 
-    ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImVec2 p1 = ImVec2(p0.x + size.x, p0.y + size.y);
-
     ImGui::InvisibleButton("##slot", size);
     const bool hovered = ImGui::IsItemHovered();
 
@@ -227,6 +247,25 @@ static void DrawSlot(int slotIdx, const ImVec2& size, bool isHotbar)
     if (hasItem && hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
     {
         SendInvPacket(INV_C2S_USE_SLOT, slotIdx);
+    }
+
+    // คลิกขวาเปิดเมนูใช้งาน/ส่ง/ทิ้ง
+    if (hasItem && ImGui::BeginPopupContextItem("##ctx"))
+    {
+        g_SelSlot = slotIdx;
+        const ItemMeta& meta = g_Items[slot.itemId];
+        ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s (x%d)", meta.name, slot.amount);
+        ImGui::Separator();
+        if (ImGui::MenuItem("ใช้งานไอเท็ม"))
+            SendInvPacket(INV_C2S_USE_SLOT, slotIdx);
+        if (ImGui::MenuItem("ส่งให้ผู้เล่นอื่น"))
+        {
+            g_InvOpen = false;
+            SendInvPacket(INV_C2S_GIVE_SLOT, slotIdx);
+        }
+        if (ImGui::MenuItem("ทิ้ง 1 ชิ้น"))
+            SendInvPacket(INV_C2S_DROP_SLOT, slotIdx);
+        ImGui::EndPopup();
     }
 
     // Drag Source
@@ -258,31 +297,22 @@ static void DrawSlot(int slotIdx, const ImVec2& size, bool isHotbar)
         ImGui::EndDragDropTarget();
     }
 
-    // Draw Slot Background & Border
+    // วาดเฉพาะกรอบไฮไลต์ใสๆ ทับบนช่องของ main.png (ไม่บังลายพื้นหลังเดิม)
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImU32 bgCol = hovered ? IM_COL32(34, 52, 64, 235) : IM_COL32(22, 34, 42, 220);
-    ImU32 bdCol = isSelected ? IM_COL32(52, 211, 153, 255)
-                : (hovered ? IM_COL32(56, 189, 248, 190) : IM_COL32(51, 75, 89, 160));
-    float bdThick = isSelected ? 2.0f : 1.0f;
-
-    dl->AddRectFilled(p0, p1, bgCol, 8.0f);
-    dl->AddRect(p0, p1, bdCol, 8.0f, 0, bdThick);
-
-    // Hotbar Number Badge (1-6)
-    if (isHotbar)
+    if (isSelected || hovered)
     {
-        char numBuf[4];
-        snprintf(numBuf, sizeof(numBuf), "%d", slotIdx + 1);
-        dl->AddRectFilled(ImVec2(p0.x + 4, p0.y + 4), ImVec2(p0.x + 20, p0.y + 20), IM_COL32(16, 185, 129, 200), 4.0f);
-        dl->AddText(ImVec2(p0.x + 8, p0.y + 4), IM_COL32(255, 255, 255, 255), numBuf);
+        ImU32 bgCol = isSelected ? IM_COL32(52, 211, 153, 35) : IM_COL32(255, 255, 255, 22);
+        ImU32 bdCol = isSelected ? IM_COL32(52, 211, 153, 230) : IM_COL32(56, 189, 248, 170);
+        dl->AddRectFilled(p0, p1, bgCol, 6.0f);
+        dl->AddRect(p0, p1, bdCol, 6.0f, 0, isSelected ? 2.0f : 1.2f);
     }
 
     // Draw Item Icon, Amount & Thai Name
     if (hasItem)
     {
         const ItemMeta& meta = g_Items[slot.itemId];
-        float iconSize = size.x * 0.52f;
-        ImVec2 iconMin(p0.x + (size.x - iconSize) * 0.5f, p0.y + (size.y * 0.14f));
+        float iconSize = (size.x < size.y ? size.x : size.y) * 0.58f;
+        ImVec2 iconMin(p0.x + (size.x - iconSize) * 0.5f, p0.y + (size.y * 0.10f));
         ImVec2 iconMax(iconMin.x + iconSize, iconMin.y + iconSize);
 
         if (g_ItemTextures[slot.itemId])
@@ -293,21 +323,21 @@ static void DrawSlot(int slotIdx, const ImVec2& size, bool isHotbar)
         {
             dl->AddCircleFilled(
                 ImVec2((iconMin.x + iconMax.x) * 0.5f, (iconMin.y + iconMax.y) * 0.5f),
-                iconSize * 0.42f, meta.badgeColor
+                iconSize * 0.40f, meta.badgeColor
             );
         }
 
         // Amount (Top-Right)
         char qtyBuf[16];
-        snprintf(qtyBuf, sizeof(qtyBuf), "x%d", slot.amount);
+        snprintf(qtyBuf, sizeof(qtyBuf), "%d", slot.amount);
         ImVec2 qtySz = ImGui::CalcTextSize(qtyBuf);
-        dl->AddText(ImVec2(p1.x - qtySz.x - 6.0f, p0.y + 4.0f), IM_COL32(248, 250, 252, 255), qtyBuf);
+        dl->AddText(ImVec2(p1.x - qtySz.x - 4.0f, p0.y + 2.0f), IM_COL32(255, 255, 255, 255), qtyBuf);
 
         // Item Thai Name (Bottom-Center)
         ImVec2 nameSz = ImGui::CalcTextSize(meta.name);
         float nameX = p0.x + (size.x - nameSz.x) * 0.5f;
-        if (nameX < p0.x + 3.0f) nameX = p0.x + 3.0f;
-        dl->AddText(ImVec2(nameX, p1.y - nameSz.y - 4.0f), IM_COL32(226, 232, 240, 255), meta.name);
+        if (nameX < p0.x + 2.0f) nameX = p0.x + 2.0f;
+        dl->AddText(ImVec2(nameX, p1.y - nameSz.y - 2.0f), IM_COL32(241, 245, 249, 255), meta.name);
     }
 
     ImGui::PopID();
@@ -318,63 +348,59 @@ static void RenderInventoryUI()
     if (!g_InvOpen) return;
 
     ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(648.0f, 548.0f), ImGuiCond_Always);
+    ImVec2 center = vp->GetCenter();
 
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar;
+    // ขนาดภาพ main.png (สัดส่วน 1:1 แต่พื้นที่กระเป๋าจริงอยู่ช่วง y = 28%..97%)
+    float texSize = vp->Size.y * 0.90f;
+    if (texSize > 660.0f) texSize = 660.0f;
+    if (texSize < 460.0f) texSize = 460.0f;
+
+    // จัดให้ตัวกระเป๋าจริงอยู่กลางจอแนวตั้ง
+    ImVec2 winPos(center.x - texSize * 0.5f, center.y - texSize * 0.61f);
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(texSize, texSize + 44.0f), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar
+                           | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
+
     if (ImGui::Begin("##VanfestaInv", &g_InvOpen, flags))
     {
-        // Header
-        ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "VANFESTA LEGACY");
-        ImGui::SameLine();
-        ImGui::TextDisabled("| กระเป๋าส่วนตัว (ลากวางเพื่อย้าย • ดับเบิลคลิกเพื่อใช้)");
-        ImGui::SameLine(ImGui::GetWindowWidth() - 42.0f);
-        if (ImGui::Button("X", ImVec2(26.0f, 24.0f)))
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 texMin = winPos;
+        ImVec2 texMax(winPos.x + texSize, winPos.y + texSize);
+
+        // 1. วาดรูปกระเป๋า main.png เดิมเป็นพื้นหลัง
+        if (g_MainBgTexture)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)g_MainBgTexture, texMin, texMax);
+        }
+        else
+        {
+            ImVec2 fbMin(winPos.x + texSize * 0.08f, winPos.y + texSize * 0.27f);
+            ImVec2 fbMax(winPos.x + texSize * 0.92f, winPos.y + texSize * 0.97f);
+            dl->AddRectFilled(fbMin, fbMax, IM_COL32(15, 25, 32, 235), 12.0f);
+            dl->AddRect(fbMin, fbMax, IM_COL32(52, 211, 153, 140), 12.0f, 0, 1.5f);
+        }
+
+        // 2. ปุ่มปิด X มุมขวาบนของแถบหัวกระเป๋า main.png
+        ImGui::SetCursorScreenPos(ImVec2(winPos.x + (868.0f / 1024.0f) * texSize, winPos.y + (292.0f / 1024.0f) * texSize));
+        if (ImGui::Button("X", ImVec2(24.0f, 22.0f)))
         {
             g_InvOpen = false;
             SendInvPacket(INV_C2S_CLOSE);
         }
-        ImGui::Separator();
-        ImGui::Spacing();
 
-        // Left: Hotbar (6 slots) - พอดี 6 ช่อง ไม่มี scrollbar
-        ImGui::BeginChild("##HotbarPane", ImVec2(92.0f, 434.0f), true, ImGuiWindowFlags_NoScrollbar);
-        ImGui::TextDisabled("ช่องด่วน");
-        for (int i = 0; i < INV_HOTBAR_SLOTS; ++i)
+        // 3. วาดช่องทั้ง 36 ช่องทับตำแหน่งจริงของ main.png (รองรับ Drag & Drop + ดับเบิลคลิก + คลิกขวา)
+        for (int i = 0; i < MAX_INV_SLOTS; ++i)
         {
-            DrawSlot(i, ImVec2(68.0f, 58.0f), true);
+            float nx, ny, nw, nh;
+            GetSlotNormRect(i, nx, ny, nw, nh);
+            ImVec2 sp(winPos.x + nx * texSize, winPos.y + ny * texSize);
+            ImVec2 sz(nw * texSize, nh * texSize);
+            DrawSlot(i, sp, sz);
         }
-        ImGui::EndChild();
 
-        ImGui::SameLine();
-
-        // Right: Main Grid (6x5 = 30 slots) + ลายน้ำโลโก้ด้านหลังช่อง
-        ImGui::BeginChild("##GridPane", ImVec2(514.0f, 434.0f), true, ImGuiWindowFlags_NoScrollbar);
-        if (g_LogoTexture)
-        {
-            ImVec2 gp0 = ImGui::GetWindowPos();
-            ImVec2 gsz = ImGui::GetWindowSize();
-            float logoW = 240.0f;
-            float logoH = 240.0f;
-            ImVec2 lMin(gp0.x + (gsz.x - logoW) * 0.5f, gp0.y + (gsz.y - logoH) * 0.5f + 10.0f);
-            ImVec2 lMax(lMin.x + logoW, lMin.y + logoH);
-            ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)g_LogoTexture, lMin, lMax, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, 48));
-        }
-        ImGui::TextDisabled("ช่องเก็บของหลัก (30 ช่อง)");
-        for (int row = 0; row < 5; ++row)
-        {
-            for (int col = 0; col < 6; ++col)
-            {
-                int slotIdx = INV_HOTBAR_SLOTS + row * 6 + col;
-                DrawSlot(slotIdx, ImVec2(74.0f, 68.0f), false);
-                if (col < 5) ImGui::SameLine();
-            }
-        }
-        ImGui::EndChild();
-
-        ImGui::Spacing();
-
-        // Bottom Action Bar
+        // 4. แถบปุ่มด้านล่างกรอบกระเป๋าเมื่อคลิกเลือกไอเท็ม
         InvSlot sel{};
         if (g_SelSlot >= 0 && g_SelSlot < MAX_INV_SLOTS)
         {
@@ -385,30 +411,32 @@ static void RenderInventoryUI()
         if (sel.itemId > 0 && sel.itemId < NUM_ITEM_TYPES && sel.amount > 0)
         {
             const ItemMeta& meta = g_Items[sel.itemId];
-            ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s (x%d)", meta.name, sel.amount);
-            ImGui::SameLine();
-            ImGui::TextDisabled("- %s", meta.desc);
+            float barY = winPos.y + (996.0f / 1024.0f) * texSize;
+            float barX = winPos.x + (225.0f / 1024.0f) * texSize;
+            float barW = (675.0f / 1024.0f) * texSize;
 
-            ImGui::SameLine(ImGui::GetWindowWidth() - 275.0f);
-            if (ImGui::Button("ใช้งาน", ImVec2(78.0f, 28.0f)))
+            dl->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + 36.0f), IM_COL32(14, 22, 27, 235), 8.0f);
+            dl->AddRect(ImVec2(barX, barY), ImVec2(barX + barW, barY + 36.0f), IM_COL32(52, 211, 153, 140), 8.0f);
+
+            ImGui::SetCursorScreenPos(ImVec2(barX + 12.0f, barY + 9.0f));
+            ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s (x%d)", meta.name, sel.amount);
+
+            ImGui::SetCursorScreenPos(ImVec2(barX + barW - 258.0f, barY + 5.0f));
+            if (ImGui::Button("ใช้งาน", ImVec2(76.0f, 26.0f)))
             {
                 SendInvPacket(INV_C2S_USE_SLOT, g_SelSlot);
             }
             ImGui::SameLine();
-            if (ImGui::Button("ส่งให้ผู้เล่น", ImVec2(92.0f, 28.0f)))
+            if (ImGui::Button("ส่งให้ผู้เล่น", ImVec2(88.0f, 26.0f)))
             {
                 g_InvOpen = false;
                 SendInvPacket(INV_C2S_GIVE_SLOT, g_SelSlot);
             }
             ImGui::SameLine();
-            if (ImGui::Button("ทิ้ง 1 ชิ้น", ImVec2(78.0f, 28.0f)))
+            if (ImGui::Button("ทิ้ง 1 ชิ้น", ImVec2(76.0f, 26.0f)))
             {
                 SendInvPacket(INV_C2S_DROP_SLOT, g_SelSlot);
             }
-        }
-        else
-        {
-            ImGui::TextDisabled("เลือกไอเท็มเพื่อดูรายละเอียด หรือลากไอเท็มไปวางช่องอื่นได้เลย");
         }
     }
     ImGui::End();
