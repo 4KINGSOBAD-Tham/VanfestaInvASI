@@ -29,6 +29,7 @@ static constexpr uint8_t VF_INV_PACKET_ID = 220;
 static constexpr uint8_t INV_S2C_OPEN     = 1;
 static constexpr uint8_t INV_S2C_SYNC     = 2;
 static constexpr uint8_t INV_S2C_CLOSE    = 3;
+static constexpr uint8_t INV_S2C_ACK      = 4;
 
 static constexpr uint8_t INV_C2S_HELLO      = 1;
 static constexpr uint8_t INV_C2S_REQ_TOGGLE = 2;
@@ -74,7 +75,8 @@ static IDirect3DDevice9* g_pDevice = nullptr;
 
 static bool g_ImGuiReady   = false;
 static bool g_RakHookReady = false;
-static bool g_SentHello    = false;
+static bool g_ServerAck    = false;
+static ULONGLONG g_LastHelloTick = 0;
 static bool g_InvOpen      = false;
 static int  g_SelSlot      = -1;
 
@@ -397,20 +399,17 @@ static void InitRakHookIfReady()
         uint8_t pid = p->data[0];
 
         // ID_CONNECTION_REQUEST_ACCEPTED = 34
-        if (pid == 34 && !g_SentHello)
+        if (pid == 34)
         {
-            g_SentHello = true;
+            g_ServerAck = false;
+            g_LastHelloTick = GetTickCount64();
             SendInvPacket(INV_C2S_HELLO);
             return true;
         }
 
         if (pid == VF_INV_PACKET_ID && p->length >= 2)
         {
-            if (!g_SentHello)
-            {
-                g_SentHello = true;
-                SendInvPacket(INV_C2S_HELLO);
-            }
+            g_ServerAck = true;
 
             RakNet::BitStream bs(p->data, p->length, false);
             uint8_t dummyPid = 0, subId = 0;
@@ -445,12 +444,6 @@ static void InitRakHookIfReady()
     };
 
     g_RakHookReady = true;
-    // เผื่อกรณีโหลด ASI หลังเชื่อมต่อแล้ว
-    if (!g_SentHello)
-    {
-        g_SentHello = true;
-        SendInvPacket(INV_C2S_HELLO);
-    }
 }
 
 // -------------------------------------------------------------------------
@@ -535,6 +528,16 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
     InitRakHookIfReady();
 
+    if (g_RakHookReady && !g_ServerAck)
+    {
+        ULONGLONG now = GetTickCount64();
+        if (now - g_LastHelloTick >= 2000)
+        {
+            g_LastHelloTick = now;
+            SendInvPacket(INV_C2S_HELLO);
+        }
+    }
+
     if (g_ImGuiReady)
     {
         ImGuiIO& io = ImGui::GetIO();
@@ -612,3 +615,4 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
     }
     return TRUE;
 }
+
