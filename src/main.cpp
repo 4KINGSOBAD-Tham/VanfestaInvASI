@@ -405,6 +405,21 @@ static void RenderInventoryUI()
 static void InitRakHookIfReady()
 {
     if (g_RakHookReady) return;
+    static bool s_FixedOffset = false;
+    if (!s_FixedOffset)
+    {
+        s_FixedOffset = true;
+        // แก้บั๊ก RakHook 0.3DL-R1 ที่ใส่ rakclient_interface = 0x3c9 (ของจริงใน samp.dll 0.3DL-R1 คือ 0x2c)
+        rh::versions.add_version(0xFDB60, {
+            0x2aca24, // samp_info
+            0x2c,     // rakclient_interface
+            0x3a8a0,  // handle_rpc_packet
+            0x37d90,  // alloc_packet
+            0xdb6,    // offset_packets
+            0x390c0,  // write_lock
+            0x39100   // write_unlock
+        });
+    }
     static ULONGLONG s_LastFailLog = 0;
     static int s_FailLogCount = 0;
     if (!rh::initialize())
