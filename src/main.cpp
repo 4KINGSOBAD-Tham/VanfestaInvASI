@@ -256,7 +256,9 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
     if (hasItem && hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
     {
         LogMsg("[UI] DoubleClick USE slot=%d", slotIdx);
+        g_InvOpen = false;
         SendInvPacket(INV_C2S_USE_SLOT, slotIdx);
+        SendInvPacket(INV_C2S_CLOSE);
     }
 
     // คลิกขวาเปิดเมนูใช้งาน/ส่ง/ทิ้ง
@@ -269,8 +271,10 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
         if (ImGui::MenuItem("ใช้งานไอเท็ม"))
         {
             LogMsg("[UI] CtxMenu USE slot=%d", slotIdx);
-            SendInvPacket(INV_C2S_USE_SLOT, slotIdx);
+            g_InvOpen = false;
             ImGui::CloseCurrentPopup();
+            SendInvPacket(INV_C2S_USE_SLOT, slotIdx);
+            SendInvPacket(INV_C2S_CLOSE);
         }
         if (ImGui::MenuItem("ส่งให้ผู้เล่นอื่น"))
         {
@@ -447,7 +451,9 @@ static void RenderInventoryUI()
             if (ImGui::Button("ใช้งาน", ImVec2(76.0f, 26.0f)))
             {
                 LogMsg("[UI] BarBtn USE slot=%d", g_SelSlot);
+                g_InvOpen = false;
                 SendInvPacket(INV_C2S_USE_SLOT, g_SelSlot);
+                SendInvPacket(INV_C2S_CLOSE);
             }
             ImGui::SameLine();
             if (ImGui::Button("ส่งให้ผู้เล่น", ImVec2(88.0f, 26.0f)))
