@@ -587,7 +587,11 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
         switch (msg)
         {
-            case WM_MOUSEMOVE:
+            case WM_SETCURSOR:
+            SetCursor(nullptr);
+            return TRUE;
+
+        case WM_MOUSEMOVE:
             case WM_LBUTTONDOWN:
             case WM_LBUTTONUP:
             case WM_LBUTTONDBLCLK:
@@ -638,6 +642,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
             ImGui::CreateContext();
             ImGuiIO& io = ImGui::GetIO();
             io.IniFilename = nullptr;
+            io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 
             // โหลดฟอนต์ภาษาไทย (กำหนดเองได้ใน VanfestaInv\font.ttf หรือใช้ Tahoma/LeelawUI ของ Windows)
             const ImWchar* thaiRanges = io.Fonts->GetGlyphRangesThai();
@@ -691,6 +696,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
             else
             {
                 g_NeedEmptyFrame = true;
+                SetCursor(nullptr);
                 HWND cap = GetCapture();
                 if (cap == g_hWnd) ReleaseCapture();
                 io.ClearInputKeys();
