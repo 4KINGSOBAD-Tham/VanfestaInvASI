@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <array>
+#include <unordered_map>
 
 #include <MinHook.h>
 #include "RakHook/rakhook.hpp"
@@ -33,6 +34,7 @@ static constexpr uint8_t INV_S2C_OPEN     = 1;
 static constexpr uint8_t INV_S2C_SYNC     = 2;
 static constexpr uint8_t INV_S2C_CLOSE    = 3;
 static constexpr uint8_t INV_S2C_ACK      = 4;
+static constexpr uint8_t INV_S2C_ITEMS    = 5;
 
 static constexpr uint8_t INV_C2S_HELLO      = 1;
 static constexpr uint8_t INV_C2S_REQ_TOGGLE = 2;
@@ -46,22 +48,13 @@ static constexpr int MAX_INV_SLOTS    = 36;
 static constexpr int INV_HOTBAR_SLOTS = 6;
 
 // -------------------------------------------------------------------------
-// Item Metadata (ภาษาไทยเต็มรูปแบบบน ImGui)
+// Dynamic Item Registry (รับรายชื่อ + รูป PNG จากเซิร์ฟเวอร์อัตโนมัติ)
 // -------------------------------------------------------------------------
 struct ItemMeta {
-    const char* name;
-    const char* desc;
-    const char* iconFile;
-    ImU32 badgeColor;
+    std::string name;
+    std::string desc;
+    std::string iconFile;
 };
-
-static const ItemMeta g_Items[] = {
-    { "ว่าง",       "",                                "",                        IM_COL32(0, 0, 0, 0)       }, // 0
-    { "เบอร์เกอร์", "ฟื้นฟูค่าอาหาร +40%",             "VanfestaInv\\icons\\burger.png", IM_COL32(245, 158, 11, 255) }, // 1
-    { "น้ำดื่ม",    "ฟื้นฟูค่าน้ำ +40%",               "VanfestaInv\\icons\\water.png",  IM_COL32(56, 189, 248, 255) }, // 2
-    { "เงินสด",     "กดใช้เพื่อนำเงินเข้ากระเป๋าตังค์", "VanfestaInv\\icons\\money.png",  IM_COL32(52, 211, 153, 255) }, // 3
-};
-static constexpr int NUM_ITEM_TYPES = sizeof(g_Items) / sizeof(g_Items[0]);
 
 struct InvSlot {
     uint16_t itemId = 0;
@@ -88,7 +81,12 @@ static int  g_BagSessionId   = 1;
 
 static std::mutex g_InvMutex;
 static std::array<InvSlot, MAX_INV_SLOTS> g_Slots{};
-static std::array<IDirect3DTexture9*, NUM_ITEM_TYPES> g_ItemTextures{};
+static std::unordered_map<uint16_t, ItemMeta> g_ItemRegistry = {
+    { 1, { "เบอร์เกอร์", "ฟื้นฟูอาหาร +35% และเลือด +10",  "burger.png" } },
+    { 2, { "น้ำดื่ม",    "ฟื้นฟูค่าน้ำ +40%",               "water.png"  } },
+    { 3, { "เงินสด",     "กดใช้เพื่อนำเงินเข้ากระเป๋าตังค์", "money.png"  } },
+};
+static std::unordered_map<std::string, IDirect3DTexture9*> g_IconCache;
 static IDirect3DTexture9* g_MainBgTexture = nullptr;
 
 // Hook Typedefs
@@ -165,15 +163,30 @@ static IDirect3DTexture9* LoadPngTexture(IDirect3DDevice9* device, const char* p
     return tex;
 }
 
+static ItemMeta GetItemMeta(uint16_t itemId)
+{
+    std::lock_guard<std::mutex> lk(g_InvMutex);
+    auto it = g_ItemRegistry.find(itemId);
+    if (it != g_ItemRegistry.end()) return it->second;
+    return { "ไอเท็ม #" + std::to_string(itemId), "", "" };
+}
+
+static IDirect3DTexture9* GetOrLoadIcon(const std::string& iconFile)
+{
+    if (iconFile.empty() || !g_pDevice) return nullptr;
+    auto it = g_IconCache.find(iconFile);
+    if (it != g_IconCache.end()) return it->second;
+
+    std::string fullPath = (iconFile.find('\\') == std::string::npos && iconFile.find('/') == std::string::npos)
+        ? ("VanfestaInv\\icons\\" + iconFile)
+        : iconFile;
+    IDirect3DTexture9* tex = LoadPngTexture(g_pDevice, fullPath.c_str());
+    g_IconCache[iconFile] = tex;
+    return tex;
+}
+
 static void LoadAllIcons(IDirect3DDevice9* device)
 {
-    for (int i = 1; i < NUM_ITEM_TYPES; ++i)
-    {
-        if (!g_ItemTextures[i])
-        {
-            g_ItemTextures[i] = LoadPngTexture(device, g_Items[i].iconFile);
-        }
-    }
     if (!g_MainBgTexture)
     {
         g_MainBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\main.png");
@@ -238,8 +251,10 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
         slot = g_Slots[slotIdx];
     }
 
-    const bool hasItem = (slot.itemId > 0 && slot.itemId < NUM_ITEM_TYPES && slot.amount > 0);
+    const bool hasItem = (slot.itemId > 0 && slot.amount > 0);
     const bool isSelected = (g_SelSlot == slotIdx);
+    const ItemMeta meta = hasItem ? GetItemMeta(slot.itemId) : ItemMeta{};
+    IDirect3DTexture9* iconTex = hasItem ? GetOrLoadIcon(meta.iconFile) : nullptr;
 
     ImGui::PushID(slotIdx);
     ImGui::SetCursorScreenPos(p0);
@@ -265,8 +280,7 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
     if (hasItem && ImGui::BeginPopupContextItem("##ctx"))
     {
         g_SelSlot = slotIdx;
-        const ItemMeta& meta = g_Items[slot.itemId];
-        ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s (x%d)", meta.name, slot.amount);
+        ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s (x%d)", meta.name.c_str(), slot.amount);
         ImGui::Separator();
         if (ImGui::MenuItem("ใช้งานไอเท็ม"))
         {
@@ -296,13 +310,12 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
     if (hasItem && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
     {
         ImGui::SetDragDropPayload("VF_INV_SLOT", &slotIdx, sizeof(int));
-        const ItemMeta& meta = g_Items[slot.itemId];
-        if (g_ItemTextures[slot.itemId])
+        if (iconTex)
         {
-            ImGui::Image((ImTextureID)(intptr_t)g_ItemTextures[slot.itemId], ImVec2(40, 40));
+            ImGui::Image((ImTextureID)(intptr_t)iconTex, ImVec2(40, 40));
             ImGui::SameLine();
         }
-        ImGui::Text("%s x%d", meta.name, slot.amount);
+        ImGui::Text("%s x%d", meta.name.c_str(), slot.amount);
         ImGui::EndDragDropSource();
     }
 
@@ -334,20 +347,19 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
     // Draw Item Icon, Amount & Thai Name
     if (hasItem)
     {
-        const ItemMeta& meta = g_Items[slot.itemId];
         float iconSize = (size.x < size.y ? size.x : size.y) * 0.58f;
         ImVec2 iconMin(p0.x + (size.x - iconSize) * 0.5f, p0.y + (size.y * 0.10f));
         ImVec2 iconMax(iconMin.x + iconSize, iconMin.y + iconSize);
 
-        if (g_ItemTextures[slot.itemId])
+        if (iconTex)
         {
-            dl->AddImage((ImTextureID)(intptr_t)g_ItemTextures[slot.itemId], iconMin, iconMax);
+            dl->AddImage((ImTextureID)(intptr_t)iconTex, iconMin, iconMax);
         }
         else
         {
             dl->AddCircleFilled(
                 ImVec2((iconMin.x + iconMax.x) * 0.5f, (iconMin.y + iconMax.y) * 0.5f),
-                iconSize * 0.40f, meta.badgeColor
+                iconSize * 0.40f, IM_COL32(52, 211, 153, 220)
             );
         }
 
@@ -358,10 +370,10 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
         dl->AddText(ImVec2(p1.x - qtySz.x - 4.0f, p0.y + 2.0f), IM_COL32(255, 255, 255, 255), qtyBuf);
 
         // Item Thai Name (Bottom-Center)
-        ImVec2 nameSz = ImGui::CalcTextSize(meta.name);
+        ImVec2 nameSz = ImGui::CalcTextSize(meta.name.c_str());
         float nameX = p0.x + (size.x - nameSz.x) * 0.5f;
         if (nameX < p0.x + 2.0f) nameX = p0.x + 2.0f;
-        dl->AddText(ImVec2(nameX, p1.y - nameSz.y - 2.0f), IM_COL32(241, 245, 249, 255), meta.name);
+        dl->AddText(ImVec2(nameX, p1.y - nameSz.y - 2.0f), IM_COL32(241, 245, 249, 255), meta.name.c_str());
     }
 
     ImGui::PopID();
@@ -434,9 +446,9 @@ static void RenderInventoryUI()
             sel = g_Slots[g_SelSlot];
         }
 
-        if (sel.itemId > 0 && sel.itemId < NUM_ITEM_TYPES && sel.amount > 0)
+        if (sel.itemId > 0 && sel.amount > 0)
         {
-            const ItemMeta& meta = g_Items[sel.itemId];
+            const ItemMeta meta = GetItemMeta(sel.itemId);
             float barY = winPos.y + (996.0f / 1024.0f) * texSize;
             float barX = winPos.x + (225.0f / 1024.0f) * texSize;
             float barW = (675.0f / 1024.0f) * texSize;
@@ -445,7 +457,7 @@ static void RenderInventoryUI()
             dl->AddRect(ImVec2(barX, barY), ImVec2(barX + barW, barY + 36.0f), IM_COL32(52, 211, 153, 140), 8.0f);
 
             ImGui::SetCursorScreenPos(ImVec2(barX + 12.0f, barY + 9.0f));
-            ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s (x%d)", meta.name, sel.amount);
+            ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s (x%d)", meta.name.c_str(), sel.amount);
 
             ImGui::SetCursorScreenPos(ImVec2(barX + barW - 258.0f, barY + 5.0f));
             if (ImGui::Button("ใช้งาน", ImVec2(76.0f, 26.0f)))
@@ -565,6 +577,32 @@ static void InitRakHookIfReady()
             {
                 LogMsg("[PKT] S2C_CLOSE received");
                 g_InvOpen = false;
+            }
+            else if (subId == INV_S2C_ITEMS)
+            {
+                auto readStr8 = [&bs]() -> std::string {
+                    uint8_t len = 0;
+                    if (!bs.Read(len) || len == 0) return "";
+                    std::string out(len, '\0');
+                    bs.Read(&out[0], len);
+                    return out;
+                };
+
+                uint16_t count = 0;
+                if (bs.Read(count))
+                {
+                    std::lock_guard<std::mutex> lk(g_InvMutex);
+                    for (uint16_t k = 0; k < count; ++k)
+                    {
+                        uint16_t id = 0;
+                        if (!bs.Read(id)) break;
+                        std::string name = readStr8();
+                        std::string desc = readStr8();
+                        std::string icon = readStr8();
+                        g_ItemRegistry[id] = { name, desc, icon };
+                    }
+                    LogMsg("[PKT] S2C_ITEMS synced %u items from server", count);
+                }
             }
             return false;
         }
