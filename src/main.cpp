@@ -80,10 +80,11 @@ static bool g_ImGuiReady   = false;
 static bool g_RakHookReady = false;
 static bool g_ServerAck    = false;
 static ULONGLONG g_LastHelloTick = 0;
-static bool g_InvOpen      = false;
-static bool g_PrevInvOpen  = false;
-static int  g_SelSlot      = -1;
-static int  g_BagSessionId = 1;
+static bool g_InvOpen        = false;
+static bool g_PrevInvOpen    = false;
+static bool g_NeedEmptyFrame = false;
+static int  g_SelSlot        = -1;
+static int  g_BagSessionId   = 1;
 
 static std::mutex g_InvMutex;
 static std::array<InvSlot, MAX_INV_SLOTS> g_Slots{};
@@ -689,6 +690,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
             }
             else
             {
+                g_NeedEmptyFrame = true;
                 HWND cap = GetCapture();
                 if (cap == g_hWnd) ReleaseCapture();
                 io.ClearInputKeys();
@@ -703,6 +705,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
         if (g_InvOpen)
         {
+            g_NeedEmptyFrame = true;
             ImGui_ImplDX9_NewFrame();
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
@@ -712,6 +715,15 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
             ImGui::EndFrame();
             ImGui::Render();
             ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+        }
+        else if (g_NeedEmptyFrame)
+        {
+            // รัน 1 เฟรมว่างตอนปิดกระเป๋า เพื่อให้ ImGui ปิด Popup/Window ทั้งหมดและเคลียร์ WantCaptureMouse=0 ทันที
+            g_NeedEmptyFrame = false;
+            ImGui_ImplDX9_NewFrame();
+            ImGui_ImplWin32_NewFrame();
+            ImGui::NewFrame();
+            ImGui::EndFrame();
         }
     }
 
