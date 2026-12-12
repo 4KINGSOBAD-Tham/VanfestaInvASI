@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cctype>
+#include <algorithm>
 #include <mutex>
 #include <string>
 #include <array>
@@ -78,6 +80,9 @@ static bool g_PrevInvOpen    = false;
 static bool g_NeedEmptyFrame = false;
 static int  g_SelSlot        = -1;
 static int  g_BagSessionId   = 1;
+static float g_OpenAnim      = 0.0f;
+static std::array<float, MAX_INV_SLOTS> g_SlotHoverAnim{};
+static char g_SearchBuf[64]  = "";
 
 static std::mutex g_InvMutex;
 static std::array<InvSlot, MAX_INV_SLOTS> g_Slots{};
@@ -256,6 +261,28 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
     const ItemMeta meta = hasItem ? GetItemMeta(slot.itemId) : ItemMeta{};
     IDirect3DTexture9* iconTex = hasItem ? GetOrLoadIcon(meta.iconFile) : nullptr;
 
+    // ตรวจสอบการค้นหา (รองรับภาษาไทย UTF-8 + อังกฤษไม่สนตัวพิมพ์เล็กใหญ่)
+    bool searchActive = (g_SearchBuf[0] != '\0');
+    bool searchMatch = true;
+    if (searchActive)
+    {
+        if (!hasItem)
+        {
+            searchMatch = false;
+        }
+        else
+        {
+            auto toLowerStr = [](std::string s) {
+                for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                return s;
+            };
+            std::string q = toLowerStr(g_SearchBuf);
+            std::string nm = toLowerStr(meta.name);
+            std::string ds = toLowerStr(meta.desc);
+            searchMatch = (nm.find(q) != std::string::npos || ds.find(q) != std::string::npos);
+        }
+    }
+
     ImGui::PushID(slotIdx);
     ImGui::SetCursorScreenPos(p0);
 
@@ -334,46 +361,67 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
         ImGui::EndDragDropTarget();
     }
 
-    // วาดเฉพาะกรอบไฮไลต์ใสๆ ทับตรงขอบช่องของ main.png (มุมโค้ง 8px)
+    // แอนิเมชัน Hover ลื่นๆ (Zoom + Glow)
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    float targetHover = (hovered && hasItem) ? 1.0f : 0.0f;
+    g_SlotHoverAnim[slotIdx] += (targetHover - g_SlotHoverAnim[slotIdx]) * (std::min)(1.0f, dt * 14.0f);
+    float hoverT = g_SlotHoverAnim[slotIdx];
+
+    // วาดกรอบไฮไลต์ + เอฟเฟกต์เรืองแสงสีมรกต
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (isSelected || hovered)
+    if (isSelected || hovered || hoverT > 0.02f || (searchActive && searchMatch))
     {
-        ImU32 bgCol = isSelected ? IM_COL32(52, 211, 153, 24) : IM_COL32(255, 255, 255, 16);
-        ImU32 bdCol = isSelected ? IM_COL32(52, 211, 153, 215) : IM_COL32(148, 226, 213, 145);
-        dl->AddRectFilled(p0, p1, bgCol, 8.0f);
-        dl->AddRect(p0, p1, bdCol, 8.0f, 0, isSelected ? 1.8f : 1.2f);
+        float alphaMul = g_OpenAnim;
+        if (isSelected || (searchActive && searchMatch))
+        {
+            dl->AddRect(ImVec2(p0.x - 2.0f, p0.y - 2.0f), ImVec2(p1.x + 2.0f, p1.y + 2.0f), IM_COL32(52, 211, 153, static_cast<int>(55 * alphaMul)), 10.0f, 0, 3.0f);
+            dl->AddRectFilled(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(28 * alphaMul)), 8.0f);
+            dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(230 * alphaMul)), 8.0f, 0, 1.8f);
+        }
+        else
+        {
+            int glowA = static_cast<int>(70.0f * hoverT * alphaMul);
+            int bdA = static_cast<int>((130.0f + 90.0f * hoverT) * alphaMul);
+            dl->AddRect(ImVec2(p0.x - 2.0f, p0.y - 2.0f), ImVec2(p1.x + 2.0f, p1.y + 2.0f), IM_COL32(52, 211, 153, glowA), 10.0f, 0, 3.0f);
+            dl->AddRectFilled(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(20.0f * hoverT * alphaMul)), 8.0f);
+            dl->AddRect(p0, p1, IM_COL32(52, 211, 153, bdA), 8.0f, 0, 1.4f);
+        }
     }
 
     // Draw Item Icon, Amount & Thai Name
     if (hasItem)
     {
-        float iconSize = (size.x < size.y ? size.x : size.y) * 0.58f;
-        ImVec2 iconMin(p0.x + (size.x - iconSize) * 0.5f, p0.y + (size.y * 0.10f));
-        ImVec2 iconMax(iconMin.x + iconSize, iconMin.y + iconSize);
+        float itemAlpha = g_OpenAnim * ((searchActive && !searchMatch) ? 0.22f : 1.0f);
+        int a255 = static_cast<int>(255.0f * itemAlpha);
+        float zoom = 1.0f + (0.16f * hoverT);
+        float baseIcon = (size.x < size.y ? size.x : size.y) * 0.58f;
+        float iconSize = baseIcon * zoom;
+        float cx = p0.x + size.x * 0.5f;
+        float cy = p0.y + (size.y * 0.10f) + baseIcon * 0.5f - (2.0f * hoverT);
+        ImVec2 iconMin(cx - iconSize * 0.5f, cy - iconSize * 0.5f);
+        ImVec2 iconMax(cx + iconSize * 0.5f, cy + iconSize * 0.5f);
 
         if (iconTex)
         {
-            dl->AddImage((ImTextureID)(intptr_t)iconTex, iconMin, iconMax);
+            dl->AddImage((ImTextureID)(intptr_t)iconTex, iconMin, iconMax, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
         }
         else
         {
-            dl->AddCircleFilled(
-                ImVec2((iconMin.x + iconMax.x) * 0.5f, (iconMin.y + iconMax.y) * 0.5f),
-                iconSize * 0.40f, IM_COL32(52, 211, 153, 220)
-            );
+            dl->AddCircleFilled(ImVec2(cx, cy), iconSize * 0.40f, IM_COL32(52, 211, 153, static_cast<int>(220 * itemAlpha)));
         }
 
         // Amount (Top-Right)
         char qtyBuf[16];
         snprintf(qtyBuf, sizeof(qtyBuf), "%d", slot.amount);
         ImVec2 qtySz = ImGui::CalcTextSize(qtyBuf);
-        dl->AddText(ImVec2(p1.x - qtySz.x - 4.0f, p0.y + 2.0f), IM_COL32(255, 255, 255, 255), qtyBuf);
+        dl->AddText(ImVec2(p1.x - qtySz.x - 4.0f, p0.y + 2.0f), IM_COL32(255, 255, 255, a255), qtyBuf);
 
         // Item Thai Name (Bottom-Center)
         ImVec2 nameSz = ImGui::CalcTextSize(meta.name.c_str());
         float nameX = p0.x + (size.x - nameSz.x) * 0.5f;
         if (nameX < p0.x + 2.0f) nameX = p0.x + 2.0f;
-        dl->AddText(ImVec2(nameX, p1.y - nameSz.y - 2.0f), IM_COL32(241, 245, 249, 255), meta.name.c_str());
+        dl->AddText(ImVec2(nameX, p1.y - nameSz.y - 2.0f), IM_COL32(241, 245, 249, a255), meta.name.c_str());
     }
 
     ImGui::PopID();
@@ -386,10 +434,16 @@ static void RenderInventoryUI()
     ImGuiViewport* vp = ImGui::GetMainViewport();
     ImVec2 center = vp->GetCenter();
 
-    // ขนาดภาพ main.png (สัดส่วน 1:1 แต่พื้นที่กระเป๋าจริงอยู่ช่วง y = 28%..97%)
-    float texSize = vp->Size.y * 0.90f;
-    if (texSize > 660.0f) texSize = 660.0f;
-    if (texSize < 460.0f) texSize = 460.0f;
+    // แอนิเมชัน Fade & Zoom ตอนเปิดกระเป๋า
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    g_OpenAnim += (1.0f - g_OpenAnim) * (std::min)(1.0f, dt * 13.0f);
+    if (g_OpenAnim > 0.995f) g_OpenAnim = 1.0f;
+
+    float baseTexSize = vp->Size.y * 0.90f;
+    if (baseTexSize > 660.0f) baseTexSize = 660.0f;
+    if (baseTexSize < 460.0f) baseTexSize = 460.0f;
+    float texSize = baseTexSize * (0.93f + 0.07f * g_OpenAnim);
 
     // จัดให้ตัวกระเป๋าจริงอยู่กลางจอแนวตั้ง
     ImVec2 winPos(center.x - texSize * 0.5f, center.y - texSize * 0.61f);
@@ -400,24 +454,34 @@ static void RenderInventoryUI()
                            | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
 
     ImGui::PushID(g_BagSessionId);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_OpenAnim);
     if (ImGui::Begin("##VanfestaInv", &g_InvOpen, flags))
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImVec2 texMin = winPos;
         ImVec2 texMax(winPos.x + texSize, winPos.y + texSize);
+        int bgA = static_cast<int>(255.0f * g_OpenAnim);
 
         // 1. วาดรูปกระเป๋า main.png เดิมเป็นพื้นหลัง
         if (g_MainBgTexture)
         {
-            dl->AddImage((ImTextureID)(intptr_t)g_MainBgTexture, texMin, texMax);
+            dl->AddImage((ImTextureID)(intptr_t)g_MainBgTexture, texMin, texMax, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, bgA));
         }
         else
         {
             ImVec2 fbMin(winPos.x + texSize * 0.08f, winPos.y + texSize * 0.27f);
             ImVec2 fbMax(winPos.x + texSize * 0.92f, winPos.y + texSize * 0.97f);
-            dl->AddRectFilled(fbMin, fbMax, IM_COL32(15, 25, 32, 235), 12.0f);
-            dl->AddRect(fbMin, fbMax, IM_COL32(52, 211, 153, 140), 12.0f, 0, 1.5f);
+            dl->AddRectFilled(fbMin, fbMax, IM_COL32(15, 25, 32, static_cast<int>(235 * g_OpenAnim)), 12.0f);
+            dl->AddRect(fbMin, fbMax, IM_COL32(52, 211, 153, static_cast<int>(140 * g_OpenAnim)), 12.0f, 0, 1.5f);
         }
+
+        // 1.5 ช่องค้นหาไอเท็มตรงรูปแว่นขยายด้านบนกระเป๋า
+        ImGui::SetCursorScreenPos(ImVec2(winPos.x + (384.0f / 1024.0f) * texSize, winPos.y + (292.0f / 1024.0f) * texSize));
+        ImGui::SetNextItemWidth((320.0f / 1024.0f) * texSize);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.06f, 0.11f, 0.14f, 0.65f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.204f, 0.827f, 0.600f, 0.35f));
+        ImGui::InputTextWithHint("##search", "ค้นหาไอเท็ม...", g_SearchBuf, sizeof(g_SearchBuf));
+        ImGui::PopStyleColor(2);
 
         // 2. ปุ่มปิด X มุมขวาบนของแถบหัวกระเป๋า main.png
         ImGui::SetCursorScreenPos(ImVec2(winPos.x + (868.0f / 1024.0f) * texSize, winPos.y + (292.0f / 1024.0f) * texSize));
@@ -483,6 +547,7 @@ static void RenderInventoryUI()
         }
     }
     ImGui::End();
+    ImGui::PopStyleVar();
     ImGui::PopID();
 }
 
@@ -734,6 +799,9 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
             {
                 g_SelSlot = -1;
                 g_BagSessionId++;
+                g_OpenAnim = 0.0f;
+                g_SlotHoverAnim.fill(0.0f);
+                g_SearchBuf[0] = '\0';
                 LogMsg("[STATE] Inv OPENED (session=%d, WantCaptureMouse=%d, MouseDown0=%d, MouseDown1=%d)",
                     g_BagSessionId, (int)io.WantCaptureMouse, (int)io.MouseDown[0], (int)io.MouseDown[1]);
             }
