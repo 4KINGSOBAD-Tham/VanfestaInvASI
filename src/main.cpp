@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cctype>
+#include <cfloat>
 #include <algorithm>
 #include <mutex>
 #include <string>
@@ -570,6 +571,7 @@ static void RenderInventoryUI()
                 SendInvPacket(INV_C2S_DROP_SLOT, g_SelSlot);
             }
         }
+    }
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopID();
