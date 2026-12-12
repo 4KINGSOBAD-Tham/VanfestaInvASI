@@ -598,12 +598,12 @@ static void RenderSpeedometerUI()
     g_SmoothHp    += (static_cast<float>(st.healthPct) - g_SmoothHp) * (std::min)(1.0f, dt * 8.0f);
 
     ImGuiViewport* vp = ImGui::GetMainViewport();
-    float w = vp->Size.x * 0.36f;
-    if (w < 380.0f) w = 380.0f;
-    if (w > 540.0f) w = 540.0f;
+    float w = vp->Size.x * 0.28f;
+    if (w < 300.0f) w = 300.0f;
+    if (w > 420.0f) w = 420.0f;
     float h = w * (368.0f / 1024.0f);
 
-    ImVec2 winPos((vp->Size.x - w) * 0.5f, vp->Size.y - h - 16.0f);
+    ImVec2 winPos((vp->Size.x - w) * 0.5f, vp->Size.y - h - 12.0f);
     ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
 
@@ -632,37 +632,33 @@ static void RenderSpeedometerUI()
         char spdBuf[16];
         snprintf(spdBuf, sizeof(spdBuf), "%d", static_cast<int>(g_SmoothSpeed + 0.5f));
         ImFont* numFont = g_BigFont ? g_BigFont : ImGui::GetFont();
-        float numSize = h * 0.28f;
+        float numSize = h * 0.27f;
         ImVec2 spdSz = numFont->CalcTextSizeA(numSize, FLT_MAX, 0.0f, spdBuf);
         dl->AddText(numFont, numSize,
-            ImVec2(p0.x + w * 0.210f - spdSz.x * 0.5f, p0.y + h * 0.475f - spdSz.y * 0.5f),
+            ImVec2(p0.x + w * 0.210f - spdSz.x * 0.5f, p0.y + h * 0.495f - spdSz.y * 0.5f),
             IM_COL32(255, 255, 255, a255), spdBuf);
 
         // 2. ชื่อรถ (กลางบน แทน NULL)
         ImVec2 nameSz = ImGui::CalcTextSize(st.vehName.c_str());
-        dl->AddText(ImVec2(p0.x + w * 0.500f - nameSz.x * 0.5f, p0.y + h * 0.255f - nameSz.y * 0.5f),
+        dl->AddText(ImVec2(p0.x + w * 0.500f - nameSz.x * 0.5f, p0.y + h * 0.245f - nameSz.y * 0.5f),
             IM_COL32(226, 232, 240, a255), st.vehName.c_str());
 
-        // 3. สถานะ Lock (bit1) & Engine (bit0) กลางซ้าย
+        // 3. สถานะ Lock (bit1) & Engine (bit0) — ไม่มีวงกลมซ้อน แค่หรี่/ไฮไลต์ตัวไอคอน
         bool engineOn = (st.flags & 1) != 0;
         bool locked   = (st.flags & 2) != 0;
         if (locked)
         {
-            dl->AddCircle(ImVec2(p0.x + w * 0.442f, p0.y + h * 0.453f), h * 0.056f, IM_COL32(14, 165, 233, a255), 24, 2.0f);
+            dl->AddCircleFilled(ImVec2(p0.x + w * 0.440f, p0.y + h * 0.545f), h * 0.036f, IM_COL32(14, 165, 233, static_cast<int>(130 * g_SpeedoAlpha)), 20);
         }
-        if (engineOn)
+        if (!engineOn)
         {
-            dl->AddCircle(ImVec2(p0.x + w * 0.442f, p0.y + h * 0.598f), h * 0.056f, IM_COL32(56, 189, 248, a255), 24, 2.0f);
-        }
-        else
-        {
-            dl->AddCircleFilled(ImVec2(p0.x + w * 0.442f, p0.y + h * 0.598f), h * 0.052f, IM_COL32(15, 23, 30, static_cast<int>(185 * g_SpeedoAlpha)), 24);
+            dl->AddCircleFilled(ImVec2(p0.x + w * 0.440f, p0.y + h * 0.655f), h * 0.042f, IM_COL32(15, 23, 30, static_cast<int>(175 * g_SpeedoAlpha)), 20);
         }
 
-        // 4. แถบแนวตั้ง C - H สภาพเครื่องยนต์ (กลางขวา)
+        // 4. แถบแนวตั้ง C - H สภาพเครื่องยนต์ (กลางขวา ตรงระหว่างรถกับตัวอักษร C-H)
         float hpT = (std::max)(0.0f, (std::min)(1.0f, g_SmoothHp / 100.0f));
-        ImVec2 hpMin(p0.x + w * 0.550f, p0.y + h * 0.415f);
-        ImVec2 hpMax(p0.x + w * 0.562f, p0.y + h * 0.638f);
+        ImVec2 hpMin(p0.x + w * 0.534f, p0.y + h * 0.445f);
+        ImVec2 hpMax(p0.x + w * 0.545f, p0.y + h * 0.665f);
         dl->AddRectFilled(hpMin, hpMax, IM_COL32(45, 58, 70, static_cast<int>(180 * g_SpeedoAlpha)), 3.0f);
         float hpFillTop = hpMax.y - (hpMax.y - hpMin.y) * hpT;
         ImU32 hpCol = (g_SmoothHp >= 50.0f) ? IM_COL32(14, 165, 233, a255)
@@ -670,29 +666,29 @@ static void RenderSpeedometerUI()
         if (hpT > 0.01f)
             dl->AddRectFilled(ImVec2(hpMin.x, hpFillTop), hpMax, hpCol, 3.0f);
 
-        // 5. แถบแนวนอนน้ำมันรถ (กลางล่าง)
+        // 5. แถบแนวนอนน้ำมันรถ (ตรงข้างไอคอนหัวจ่ายน้ำมัน)
         float fuelT = (std::max)(0.0f, (std::min)(1.0f, g_SmoothFuel / 100.0f));
-        ImVec2 fMin(p0.x + w * 0.418f, p0.y + h * 0.752f);
-        ImVec2 fMax(p0.x + w * 0.558f, p0.y + h * 0.798f);
+        ImVec2 fMin(p0.x + w * 0.435f, p0.y + h * 0.758f);
+        ImVec2 fMax(p0.x + w * 0.556f, p0.y + h * 0.794f);
         dl->AddRectFilled(fMin, fMax, IM_COL32(35, 45, 55, static_cast<int>(200 * g_SpeedoAlpha)), 4.0f);
         ImU32 fuelCol = (g_SmoothFuel > 20.0f) ? IM_COL32(14, 165, 233, a255) : IM_COL32(239, 68, 68, a255);
         if (fuelT > 0.01f)
             dl->AddRectFilled(fMin, ImVec2(fMin.x + (fMax.x - fMin.x) * fuelT, fMax.y), fuelCol, 4.0f);
 
-        // 6. GEAR (ขวา)
+        // 6. GEAR (ขวาของคำว่า GEAR ไม่ทับคำว่า GEAR)
         char gearBuf[8];
         if (st.gear == 0) snprintf(gearBuf, sizeof(gearBuf), "N");
         else if (st.gear == 255) snprintf(gearBuf, sizeof(gearBuf), "R");
         else snprintf(gearBuf, sizeof(gearBuf), "%d", st.gear);
         ImVec2 gearSz = numFont->CalcTextSizeA(numSize, FLT_MAX, 0.0f, gearBuf);
         dl->AddText(numFont, numSize,
-            ImVec2(p0.x + w * 0.785f - gearSz.x * 0.5f, p0.y + h * 0.475f - gearSz.y * 0.5f),
+            ImVec2(p0.x + w * 0.812f - gearSz.x * 0.5f, p0.y + h * 0.440f - gearSz.y * 0.5f),
             IM_COL32(255, 255, 255, a255), gearBuf);
 
-        // 7. แถบ RPM ใต้ช่อง x1000
+        // 7. แถบ RPM ใต้คำว่า RPM / x1000
         float rpmT = (std::max)(0.0f, (std::min)(1.0f, g_SmoothRpm / 8000.0f));
-        ImVec2 rMin(p0.x + w * 0.700f, p0.y + h * 0.742f);
-        ImVec2 rMax(p0.x + w * 0.840f, p0.y + h * 0.768f);
+        ImVec2 rMin(p0.x + w * 0.700f, p0.y + h * 0.728f);
+        ImVec2 rMax(p0.x + w * 0.826f, p0.y + h * 0.752f);
         dl->AddRectFilled(rMin, rMax, IM_COL32(35, 45, 55, static_cast<int>(190 * g_SpeedoAlpha)), 3.0f);
         ImU32 rpmCol = (g_SmoothRpm > 6400.0f) ? IM_COL32(239, 68, 68, a255) : IM_COL32(14, 165, 233, a255);
         if (rpmT > 0.01f)
