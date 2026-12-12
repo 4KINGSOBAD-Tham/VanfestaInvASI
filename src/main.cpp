@@ -81,7 +81,9 @@ static bool g_RakHookReady = false;
 static bool g_ServerAck    = false;
 static ULONGLONG g_LastHelloTick = 0;
 static bool g_InvOpen      = false;
+static bool g_PrevInvOpen  = false;
 static int  g_SelSlot      = -1;
+static int  g_BagSessionId = 1;
 
 static std::mutex g_InvMutex;
 static std::array<InvSlot, MAX_INV_SLOTS> g_Slots{};
@@ -262,14 +264,21 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
         ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s (x%d)", meta.name, slot.amount);
         ImGui::Separator();
         if (ImGui::MenuItem("ใช้งานไอเท็ม"))
+        {
             SendInvPacket(INV_C2S_USE_SLOT, slotIdx);
+            ImGui::CloseCurrentPopup();
+        }
         if (ImGui::MenuItem("ส่งให้ผู้เล่นอื่น"))
         {
             g_InvOpen = false;
+            ImGui::CloseCurrentPopup();
             SendInvPacket(INV_C2S_GIVE_SLOT, slotIdx);
         }
         if (ImGui::MenuItem("ทิ้ง 1 ชิ้น"))
+        {
             SendInvPacket(INV_C2S_DROP_SLOT, slotIdx);
+            ImGui::CloseCurrentPopup();
+        }
         ImGui::EndPopup();
     }
 
@@ -368,6 +377,7 @@ static void RenderInventoryUI()
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar
                            | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
 
+    ImGui::PushID(g_BagSessionId);
     if (ImGui::Begin("##VanfestaInv", &g_InvOpen, flags))
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -445,6 +455,7 @@ static void RenderInventoryUI()
         }
     }
     ImGui::End();
+    ImGui::PopID();
 }
 
 // -------------------------------------------------------------------------
@@ -649,6 +660,25 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
     if (g_ImGuiReady)
     {
         ImGuiIO& io = ImGui::GetIO();
+
+        // รีเซ็ตสถานะ Popup / Selection / Mouse Capture ทุกครั้งที่เปิด-ปิดกระเป๋า
+        if (g_InvOpen != g_PrevInvOpen)
+        {
+            g_PrevInvOpen = g_InvOpen;
+            if (g_InvOpen)
+            {
+                g_SelSlot = -1;
+                g_BagSessionId++;
+            }
+            else
+            {
+                if (GetCapture() == g_hWnd) ReleaseCapture();
+                io.ClearInputKeys();
+                io.AddMouseButtonEvent(0, false);
+                io.AddMouseButtonEvent(1, false);
+            }
+        }
+
         io.MouseDrawCursor = g_InvOpen;
 
         if (g_InvOpen)
