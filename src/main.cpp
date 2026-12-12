@@ -205,20 +205,21 @@ static void GetSlotNormRect(int slot, float& nx, float& ny, float& nw, float& nh
 {
     if (slot < INV_HOTBAR_SLOTS)
     {
-        nx = 118.0f / 1024.0f;
-        ny = (378.0f + static_cast<float>(slot) * 90.8f) / 1024.0f;
-        nw = 72.0f / 1024.0f;
-        nh = 72.0f / 1024.0f;
+        // พิกัดจริงจาก main.png (2048x2048)
+        nx = 227.0f / 2048.0f;
+        ny = (745.0f + static_cast<float>(slot) * 182.0f) / 2048.0f;
+        nw = 170.0f / 2048.0f;
+        nh = 171.0f / 2048.0f;
     }
     else
     {
         int idx = slot - INV_HOTBAR_SLOTS;
         int col = idx % 6;
         int row = idx / 6;
-        nx = (268.0f + static_cast<float>(col) * 104.6f) / 1024.0f;
-        ny = (372.0f + static_cast<float>(row) * 117.6f) / 1024.0f;
-        nw = 82.0f / 1024.0f;
-        nh = 96.0f / 1024.0f;
+        nx = (529.0f + static_cast<float>(col) * 210.0f) / 2048.0f;
+        ny = (733.0f + static_cast<float>(row) * 241.0f) / 2048.0f;
+        nw = 191.0f / 2048.0f;
+        nh = 221.0f / 2048.0f;
     }
 }
 
@@ -297,14 +298,14 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
         ImGui::EndDragDropTarget();
     }
 
-    // วาดเฉพาะกรอบไฮไลต์ใสๆ ทับบนช่องของ main.png (ไม่บังลายพื้นหลังเดิม)
+    // วาดเฉพาะกรอบไฮไลต์ใสๆ ทับตรงขอบช่องของ main.png (มุมโค้ง 8px)
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (isSelected || hovered)
     {
-        ImU32 bgCol = isSelected ? IM_COL32(52, 211, 153, 35) : IM_COL32(255, 255, 255, 22);
-        ImU32 bdCol = isSelected ? IM_COL32(52, 211, 153, 230) : IM_COL32(56, 189, 248, 170);
-        dl->AddRectFilled(p0, p1, bgCol, 6.0f);
-        dl->AddRect(p0, p1, bdCol, 6.0f, 0, isSelected ? 2.0f : 1.2f);
+        ImU32 bgCol = isSelected ? IM_COL32(52, 211, 153, 24) : IM_COL32(255, 255, 255, 16);
+        ImU32 bdCol = isSelected ? IM_COL32(52, 211, 153, 215) : IM_COL32(148, 226, 213, 145);
+        dl->AddRectFilled(p0, p1, bgCol, 8.0f);
+        dl->AddRect(p0, p1, bdCol, 8.0f, 0, isSelected ? 1.8f : 1.2f);
     }
 
     // Draw Item Icon, Amount & Thai Name
@@ -579,6 +580,23 @@ static BOOL WINAPI HookedSetCursorPos(int X, int Y)
     return g_OrigSetCursorPos(X, Y);
 }
 
+static void UpdateSampCursor(bool open)
+{
+    static bool s_PrevOpen = false;
+    if (open == s_PrevOpen) return;
+    s_PrevOpen = open;
+
+    uintptr_t sampBase = reinterpret_cast<uintptr_t>(GetModuleHandleA("samp.dll"));
+    if (!sampBase) return;
+    void* pGame = *reinterpret_cast<void**>(sampBase + 0x2ACA3C);
+    if (!pGame) return;
+
+    using SetCursorMode_t = void(__thiscall*)(void*, int, BOOL);
+    auto setCursorMode = reinterpret_cast<SetCursorMode_t>(sampBase + 0x9BDD0);
+    // mode 2 = ล็อกกล้อง + ปิดเมาส์ GTA, bImmediatelyHideCursor = TRUE (ให้ ImGui วาดเมาส์ตัวเดียว)
+    setCursorMode(pGame, open ? 2 : 0, TRUE);
+}
+
 static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 {
     if (!g_ImGuiReady)
@@ -632,6 +650,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
     if (g_ImGuiReady)
     {
+        UpdateSampCursor(g_InvOpen);
         ImGuiIO& io = ImGui::GetIO();
         io.MouseDrawCursor = g_InvOpen;
 
