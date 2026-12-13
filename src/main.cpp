@@ -918,9 +918,9 @@ static void RenderShopUI()
         ImGui::EndChild();
         ImGui::PopStyleColor(2);
 
-        // ฝั่งขวา: พรีวิวสินค้า + จำนวน +/- + ปุ่มซื้อเลย (จัดกึ่งกลางและเว้นระยะไม่ให้ปุ่มทับตัวหนังสือ)
-        ImVec2 rightPos(p0.x + w * 0.672f, p0.y + h * 0.294f);
-        ImVec2 rightSize(w * 0.226f, h * 0.585f);
+        // ฝั่งขวา: พรีวิวสินค้า + จำนวน +/- + ปุ่มซื้อเลย (วัดพิกัดจริงจาก shop_bg.png: X=808..1100, Y=184..551)
+        ImVec2 rightPos(p0.x + w * (822.0f / 1159.0f), p0.y + h * (196.0f / 606.0f));
+        ImVec2 rightSize(w * (264.0f / 1159.0f), h * (343.0f / 606.0f));
         ImGui::SetCursorScreenPos(rightPos);
         ImGui::BeginChild("##ShopCheckout", rightSize, false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
 
