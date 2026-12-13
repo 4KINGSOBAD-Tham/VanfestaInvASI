@@ -40,8 +40,9 @@ static constexpr uint8_t VF_SHOP_PACKET_ID   = 222;
 static constexpr uint8_t SHOP_S2C_OPEN  = 1;
 static constexpr uint8_t SHOP_S2C_CASH  = 2;
 static constexpr uint8_t SHOP_S2C_CLOSE = 3;
-static constexpr uint8_t SHOP_C2S_BUY   = 1;
-static constexpr uint8_t SHOP_C2S_CLOSE = 2;
+static constexpr uint8_t SHOP_C2S_BUY      = 1;
+static constexpr uint8_t SHOP_C2S_CLOSE    = 2;
+static constexpr uint8_t SHOP_C2S_REQ_OPEN = 3;
 static constexpr uint8_t INV_S2C_OPEN     = 1;
 static constexpr uint8_t INV_S2C_SYNC     = 2;
 static constexpr uint8_t INV_S2C_CLOSE    = 3;
@@ -204,6 +205,26 @@ static void SendShopClose()
     bs.Write(VF_SHOP_PACKET_ID);
     bs.Write(SHOP_C2S_CLOSE);
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendShopReqOpen()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_SHOP_PACKET_ID);
+    bs.Write(SHOP_C2S_REQ_OPEN);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static bool IsSampTyping()
+{
+    uintptr_t sampBase = reinterpret_cast<uintptr_t>(GetModuleHandleA("samp.dll"));
+    if (!sampBase) return false;
+    uintptr_t pInput = *reinterpret_cast<uintptr_t*>(sampBase + 0x2ACA14);
+    if (pInput && *reinterpret_cast<int*>(pInput + 0x14E0) != 0) return true;
+    uintptr_t pDialog = *reinterpret_cast<uintptr_t*>(sampBase + 0x2AC9E0);
+    if (pDialog && *reinterpret_cast<int*>(pDialog + 0x28) != 0) return true;
+    return false;
 }
 
 static IDirect3DTexture9* LoadPngTexture(IDirect3DDevice9* device, const char* path)
@@ -1209,24 +1230,41 @@ static void InitRakHookIfReady()
 // -------------------------------------------------------------------------
 static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-    // ล็อกเปิด-ปิดกระเป๋าเฉพาะปุ่ม F2 เท่านั้น (ไม่สนกดค้าง repeat)
-    if (msg == WM_KEYDOWN && wParam == VK_F2 && !(lParam & 0x40000000))
+    // ล็อกเปิด-ปิดกระเป๋าเฉพาะปุ่ม F2 และร้านค้าเฉพาะปุ่ม N ใน ASI เท่านั้น (ไม่สนตอนพิมพ์แชท/Dialog)
+    if (msg == WM_KEYDOWN && !(lParam & 0x40000000) && !IsSampTyping())
     {
-        if (g_ShopOpen)
+        if (wParam == VK_F2)
         {
-            g_ShopOpen = false;
-            SendShopClose();
+            if (g_ShopOpen)
+            {
+                g_ShopOpen = false;
+                SendShopClose();
+            }
+            else if (g_InvOpen)
+            {
+                g_InvOpen = false;
+                SendInvPacket(INV_C2S_CLOSE);
+            }
+            else if (g_ServerAck)
+            {
+                SendInvPacket(INV_C2S_REQ_TOGGLE);
+            }
+            return TRUE;
         }
-        else if (g_InvOpen)
+
+        if (wParam == 'N' && !g_InvOpen)
         {
-            g_InvOpen = false;
-            SendInvPacket(INV_C2S_CLOSE);
+            if (g_ShopOpen)
+            {
+                g_ShopOpen = false;
+                SendShopClose();
+                return TRUE;
+            }
+            else if (g_ServerAck)
+            {
+                SendShopReqOpen();
+            }
         }
-        else if (g_ServerAck)
-        {
-            SendInvPacket(INV_C2S_REQ_TOGGLE);
-        }
-        return TRUE;
     }
 
     if (IsAnyUiOpen())
