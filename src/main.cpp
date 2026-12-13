@@ -1515,8 +1515,14 @@ static void InitRakHookIfReady()
 // -------------------------------------------------------------------------
 // Window & D3D9 Hooks
 // -------------------------------------------------------------------------
+static ULONGLONG g_LastWndProcTick = 0;
+
 static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_KEYDOWN || msg == WM_CHAR)
+    {
+        g_LastWndProcTick = GetTickCount64();
+    }
     // ล้างสถานะปุ่ม/เมาส์ ImGui เสมอเมื่อพับจอ (เสียโฟกัส) หรือสลับกลับเข้าเกม เพื่อกัน UI ค้างหลัง Alt+Tab
     if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATEAPP && wParam == FALSE) || (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE))
     {
@@ -1814,6 +1820,17 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 ImGui::EndFrame();
                 ImGui::Render();
                 ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+
+                static ULONGLONG s_LastDiagTick = 0;
+                ULONGLONG nowDiag = GetTickCount64();
+                if (nowDiag - s_LastDiagTick >= 3000)
+                {
+                    s_LastDiagTick = nowDiag;
+                    LogMsg("[DIAG] EndScene ok coop=0x%08X m=(%.1f,%.1f) down0=%d fg=%p hwnd=%p wndAge=%llu",
+                        (unsigned int)coop, io.MousePos.x, io.MousePos.y, (int)io.MouseDown[0],
+                        (void*)GetForegroundWindow(), (void*)g_hWnd,
+                        (unsigned long long)(nowDiag - g_LastWndProcTick));
+                }
             }
             else if (g_NeedEmptyFrame)
             {
