@@ -863,9 +863,24 @@ static void InitRakHookIfReady()
 // -------------------------------------------------------------------------
 static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    // ล็อกเปิด-ปิดกระเป๋าเฉพาะปุ่ม F2 เท่านั้น (ไม่สนกดค้าง repeat)
+    if (msg == WM_KEYDOWN && wParam == VK_F2 && !(lParam & 0x40000000))
+    {
+        if (g_InvOpen)
+        {
+            g_InvOpen = false;
+            SendInvPacket(INV_C2S_CLOSE);
+        }
+        else if (g_ServerAck)
+        {
+            SendInvPacket(INV_C2S_REQ_TOGGLE);
+        }
+        return TRUE;
+    }
+
     if (g_InvOpen)
     {
-        if (msg == WM_KEYDOWN && (wParam == VK_ESCAPE || (wParam == 'Y' && g_ImGuiReady && !ImGui::GetIO().WantTextInput)))
+        if (msg == WM_KEYDOWN && wParam == VK_ESCAPE)
         {
             g_InvOpen = false;
             SendInvPacket(INV_C2S_CLOSE);
