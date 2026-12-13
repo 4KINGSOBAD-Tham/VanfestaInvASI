@@ -1517,6 +1517,7 @@ static void InitRakHookIfReady()
 // -------------------------------------------------------------------------
 static ULONGLONG g_LastWndProcTick = 0;
 static bool g_WndProcGotLBtn = false;
+static bool g_ForceUiRefresh = false;
 
 static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
@@ -1527,7 +1528,6 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     if (msg == WM_LBUTTONDOWN)
     {
         g_WndProcGotLBtn = true;
-        LogMsg("[WNDPROC] LBUTTONDOWN ui=%d", (int)IsAnyUiOpen());
     }
     else if (msg == WM_LBUTTONUP)
     {
@@ -1562,6 +1562,7 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         if (IsAnyUiOpen())
         {
             ClipCursor(nullptr);
+            g_ForceUiRefresh = true;
         }
     }
 
@@ -1656,20 +1657,6 @@ static HRESULT STDMETHODCALLTYPE HookedGetDeviceState(IDirectInputDevice8A* dev,
 
 static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 {
-    static ULONGLONG s_LastTopDiag = 0;
-    ULONGLONG nowTop = GetTickCount64();
-    if (g_ImGuiReady && nowTop - s_LastTopDiag >= 2000)
-    {
-        s_LastTopDiag = nowTop;
-        HRESULT topCoop = device->TestCooperativeLevel();
-        ImGuiIO& topIo = ImGui::GetIO();
-        LogMsg("[DIAG] TopEndScene dev=%p coop=0x%08X ui=%d m=(%.1f,%.1f) down0=%d wantM=%d fg=%p focus=%p wndAge=%llu",
-            (void*)device, (unsigned int)topCoop, (int)IsAnyUiOpen(),
-            topIo.MousePos.x, topIo.MousePos.y, (int)topIo.MouseDown[0], (int)topIo.WantCaptureMouse,
-            (void*)GetForegroundWindow(), (void*)GetFocus(),
-            (unsigned long long)(nowTop - g_LastWndProcTick));
-    }
-
     if (!g_ImGuiReady)
     {
         g_pDevice = device;
@@ -1817,7 +1804,27 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
         HRESULT coop = device->TestCooperativeLevel();
         if (coop == D3D_OK)
         {
-            if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f)
+            if (g_ForceUiRefresh)
+            {
+                // จำลองการปิด-เปิด UI 1 เฟรมว่างอัตโนมัติหลัง Alt+Tab / Reset เพื่อล้างสถานะค้างใน ImGui
+                g_ForceUiRefresh = false;
+                g_BagSessionId++;
+                g_ShopSessionId++;
+                g_AuthSessionId++;
+                SetCursor(nullptr);
+                if (GetCapture() == g_hWnd) ReleaseCapture();
+                ClipCursor(nullptr);
+                io.ClearInputKeys();
+                io.AddMouseButtonEvent(0, false);
+                io.AddMouseButtonEvent(1, false);
+                io.AddMouseButtonEvent(2, false);
+                ImGui_ImplDX9_NewFrame();
+                ImGui_ImplWin32_NewFrame();
+                ImGui::NewFrame();
+                ImGui::EndFrame();
+                LogMsg("[UI] Auto-refreshed UI state after Reset/Focus");
+            }
+            else if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f)
             {
                 g_NeedEmptyFrame = true;
                 ImGui_ImplDX9_NewFrame();
@@ -1877,6 +1884,7 @@ static HRESULT APIENTRY HookedReset(IDirect3DDevice9* device, D3DPRESENT_PARAMET
     if (SUCCEEDED(hr) && g_ImGuiReady)
     {
         g_WndProcGotLBtn = false;
+        g_ForceUiRefresh = true;
         ImGui_ImplDX9_CreateDeviceObjects();
         ImGuiIO& io = ImGui::GetIO();
         io.ClearInputKeys();
