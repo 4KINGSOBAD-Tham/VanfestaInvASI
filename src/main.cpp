@@ -37,6 +37,7 @@ static constexpr uint8_t VF_INV_PACKET_ID    = 220;
 static constexpr uint8_t VF_SPEEDO_PACKET_ID = 221;
 static constexpr uint8_t VF_SHOP_PACKET_ID   = 222;
 static constexpr uint8_t VF_AUTH_PACKET_ID   = 223;
+static constexpr uint8_t VF_HUD_PACKET_ID    = 224;
 
 static constexpr uint8_t AUTH_S2C_OPEN     = 1;
 static constexpr uint8_t AUTH_S2C_CLOSE    = 2;
@@ -143,7 +144,26 @@ static IDirect3DTexture9* g_MainBgTexture = nullptr;
 static IDirect3DTexture9* g_SpeedoBgTexture = nullptr;
 static IDirect3DTexture9* g_ShopBgTexture = nullptr;
 static IDirect3DTexture9* g_AuthBgTexture = nullptr;
+static IDirect3DTexture9* g_HudFrameTex      = nullptr;
+static IDirect3DTexture9* g_HudFoodEmptyTex  = nullptr;
+static IDirect3DTexture9* g_HudFoodFullTex   = nullptr;
+static IDirect3DTexture9* g_HudWaterEmptyTex = nullptr;
+static IDirect3DTexture9* g_HudWaterFullTex  = nullptr;
 static ImFont* g_BigFont = nullptr;
+
+struct HudState {
+    bool    active = false;
+    uint8_t hp     = 100;
+    uint8_t armour = 0;
+    uint8_t food   = 100;
+    uint8_t water  = 100;
+};
+static HudState g_Hud{};
+static float g_HudAlpha       = 0.0f;
+static float g_HudSmoothHp    = 100.0f;
+static float g_HudSmoothArm   = 0.0f;
+static float g_HudSmoothFood  = 100.0f;
+static float g_HudSmoothWater = 100.0f;
 
 static SpeedoState g_Speedo{};
 static float g_SpeedoAlpha = 0.0f;
@@ -362,6 +382,11 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     {
         g_AuthBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\auth_bg.png");
     }
+    if (!g_HudFrameTex)      g_HudFrameTex      = LoadPngTexture(device, "VanfestaInv\\icons\\hud_frame.png");
+    if (!g_HudFoodEmptyTex)  g_HudFoodEmptyTex  = LoadPngTexture(device, "VanfestaInv\\icons\\hud_food_empty.png");
+    if (!g_HudFoodFullTex)   g_HudFoodFullTex   = LoadPngTexture(device, "VanfestaInv\\icons\\hud_food_full.png");
+    if (!g_HudWaterEmptyTex) g_HudWaterEmptyTex = LoadPngTexture(device, "VanfestaInv\\icons\\hud_water_empty.png");
+    if (!g_HudWaterFullTex)  g_HudWaterFullTex  = LoadPngTexture(device, "VanfestaInv\\icons\\hud_water_full.png");
 }
 
 static void ApplyVanfestaStyle()
@@ -719,6 +744,111 @@ static void RenderInventoryUI()
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopID();
+}
+
+static void RenderHudUI()
+{
+    HudState hudCopy{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        hudCopy = g_Hud;
+    }
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    float targetAlpha = hudCopy.active ? 1.0f : 0.0f;
+    g_HudAlpha += (targetAlpha - g_HudAlpha) * (std::min)(1.0f, dt * 10.0f);
+    if (g_HudAlpha < 0.01f)
+    {
+        g_HudAlpha = 0.0f;
+        return;
+    }
+
+    auto clamp01 = [](float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); };
+    float k = (std::min)(1.0f, dt * 12.0f);
+    g_HudSmoothHp    += (static_cast<float>(hudCopy.hp)     - g_HudSmoothHp)    * k;
+    g_HudSmoothArm   += (static_cast<float>(hudCopy.armour) - g_HudSmoothArm)   * k;
+    g_HudSmoothFood  += (static_cast<float>(hudCopy.food)   - g_HudSmoothFood)  * k;
+    g_HudSmoothWater += (static_cast<float>(hudCopy.water)  - g_HudSmoothWater) * k;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    float sx = vp->Size.x / 640.0f;
+    float sy = vp->Size.y / 480.0f;
+
+    // พิกัดและสัดส่วนเดียวกับ hud.inc (640x480 virtual, HUD_SCALE=0.80)
+    const float sc      = 0.80f;
+    const float baseX   = 0.0f;
+    const float bottomY = 446.0f;
+    const float frameW  = 157.0f * sc * sx;
+    const float frameH  = 43.0f  * sc * sy;
+    const float frameX  = baseX * sx;
+    const float frameY  = (bottomY - (43.0f * sc)) * sy;
+
+    const float barX    = (baseX + (43.0f * sc)) * sx;
+    const float barMaxW = 106.0f * sc * sx;
+    const float hpY     = frameY + (17.0f * sc * sy);
+    const float hpH     = 6.3f * sc * sy;
+    const float armY    = frameY + (28.0f * sc * sy);
+    const float armH    = 3.8f * sc * sy;
+
+    const float iconW   = 29.5f * sc * sx;
+    const float iconH   = 32.0f * sc * sy;
+    const float iconY   = frameY + (11.0f * sc * sy);
+    const float foodX   = (baseX + (155.0f * sc)) * sx;
+    const float waterX  = (baseX + (175.0f * sc)) * sx;
+
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    int a255 = static_cast<int>(255.0f * g_HudAlpha);
+    ImU32 bgCol  = IM_COL32(11, 21, 28, static_cast<int>(238.0f * g_HudAlpha));
+    ImU32 hpCol  = IM_COL32(255, 255, 0, a255);
+    ImU32 armCol = IM_COL32(240, 248, 255, a255);
+
+    // 1. พื้นหลังรางหลอดเลือด / เกราะ + ตัวหลอดสี
+    dl->AddRectFilled(ImVec2(barX, hpY), ImVec2(barX + barMaxW, hpY + hpH), bgCol);
+    float hpFrac = clamp01(g_HudSmoothHp / 100.0f);
+    if (hpFrac > 0.005f)
+    {
+        dl->AddRectFilled(ImVec2(barX, hpY), ImVec2(barX + barMaxW * hpFrac, hpY + hpH), hpCol);
+    }
+
+    dl->AddRectFilled(ImVec2(barX, armY), ImVec2(barX + barMaxW, armY + armH), bgCol);
+    float armFrac = clamp01(g_HudSmoothArm / 100.0f);
+    if (armFrac > 0.005f)
+    {
+        dl->AddRectFilled(ImVec2(barX, armY), ImVec2(barX + barMaxW * armFrac, armY + armH), armCol);
+    }
+
+    // 2. กรอบหลัก STATS:hud_frame วาดทับบนหลอด
+    if (g_HudFrameTex)
+    {
+        dl->AddImage((ImTextureID)(intptr_t)g_HudFrameTex,
+            ImVec2(frameX, frameY), ImVec2(frameX + frameW, frameY + frameH),
+            ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+    }
+
+    // 3. ไอคอนสามเหลี่ยมอาหารและน้ำ (เติมจากล่างขึ้นบนแบบสมูท 0..100%)
+    auto drawTriangleMeter = [&](IDirect3DTexture9* emptyTex, IDirect3DTexture9* fullTex, float x, float pct)
+    {
+        ImVec2 p0(x, iconY);
+        ImVec2 p1(x + iconW, iconY + iconH);
+        if (emptyTex)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)emptyTex, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+        }
+        float frac = clamp01(pct / 100.0f);
+        if (fullTex && frac > 0.005f)
+        {
+            float topV = 1.0f - frac;
+            float topY = iconY + iconH * topV;
+            dl->AddImage((ImTextureID)(intptr_t)fullTex,
+                ImVec2(x, topY), p1,
+                ImVec2(0.0f, topV), ImVec2(1.0f, 1.0f),
+                IM_COL32(255, 255, 255, a255));
+        }
+    };
+
+    drawTriangleMeter(g_HudFoodEmptyTex, g_HudFoodFullTex, foodX, g_HudSmoothFood);
+    drawTriangleMeter(g_HudWaterEmptyTex, g_HudWaterFullTex, waterX, g_HudSmoothWater);
 }
 
 static void RenderSpeedometerUI()
@@ -1395,6 +1525,25 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_HUD_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, show = 0;
+            bs.Read(dummyPid);
+            bs.Read(show);
+
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            g_Hud.active = (show != 0);
+            if (g_Hud.active)
+            {
+                bs.Read(g_Hud.hp);
+                bs.Read(g_Hud.armour);
+                bs.Read(g_Hud.food);
+                bs.Read(g_Hud.water);
+            }
+            return false;
+        }
+
         if (pid == VF_SPEEDO_PACKET_ID && p->length >= 2)
         {
             RakNet::BitStream bs(p->data, p->length, false);
@@ -1853,7 +2002,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
         HRESULT coop = device->TestCooperativeLevel();
         if (coop == D3D_OK)
         {
-            if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f)
+            if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f || g_Hud.active || g_HudAlpha > 0.01f)
             {
                 g_NeedEmptyFrame = true;
                 ImGui_ImplDX9_NewFrame();
@@ -1877,6 +2026,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 }
                 ImGui::NewFrame();
 
+                RenderHudUI();
                 RenderSpeedometerUI();
                 RenderInventoryUI();
                 RenderShopUI();
