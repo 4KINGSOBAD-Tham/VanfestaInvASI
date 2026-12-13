@@ -1698,15 +1698,6 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
     if (g_ImGuiReady)
     {
-        // ถ้า samp.dll / cef.asi / เกม แอบเปลี่ยน GWLP_WNDPROC ทับหลังเริ่มเกมหรือหลัง Alt+Tab ให้ดึงกลับมาต่อ chain ทันที
-        WNDPROC curProc = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC));
-        if (curProc && curProc != HookedWndProc)
-        {
-            g_OrigWndProc = curProc;
-            SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(HookedWndProc));
-            LogMsg("[WNDPROC] Re-hooked GWLP_WNDPROC (prev=%p)", (void*)curProc);
-        }
-
         if (IsAnyUiOpen() && GetForegroundWindow() == g_hWnd)
         {
             ClipCursor(nullptr);
