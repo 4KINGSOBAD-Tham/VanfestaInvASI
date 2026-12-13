@@ -1698,6 +1698,13 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
     if (g_ImGuiReady)
     {
+        WNDPROC curProc = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC));
+        if (curProc == g_OrigWndProc && curProc != HookedWndProc)
+        {
+            SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(HookedWndProc));
+            LogMsg("[WNDPROC] Restored HookedWndProc after game reset g_OrigWndProc (%p)", (void*)curProc);
+        }
+
         if (IsAnyUiOpen() && GetForegroundWindow() == g_hWnd)
         {
             ClipCursor(nullptr);
@@ -1785,6 +1792,18 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 g_NeedEmptyFrame = true;
                 ImGui_ImplDX9_NewFrame();
                 ImGui_ImplWin32_NewFrame();
+                if (IsAnyUiOpen() && !IsIconic(g_hWnd))
+                {
+                    POINT pt{};
+                    if (GetCursorPos(&pt) && ScreenToClient(g_hWnd, &pt))
+                    {
+                        io.AddMousePosEvent((float)pt.x, (float)pt.y);
+                    }
+                    if (GetForegroundWindow() == g_hWnd)
+                    {
+                        SetCursor(nullptr);
+                    }
+                }
                 ImGui::NewFrame();
 
                 RenderSpeedometerUI();
@@ -1813,10 +1832,13 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
 static HRESULT APIENTRY HookedReset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* pPresentationParameters)
 {
-    LogMsg("[D3D9] HookedReset called (g_ImGuiReady=%d)", (int)g_ImGuiReady);
+    LogMsg("[D3D9] HookedReset called (g_ImGuiReady=%d, fg=%p, hwnd=%p, wndproc=%p)",
+        (int)g_ImGuiReady, (void*)GetForegroundWindow(), (void*)g_hWnd,
+        (void*)GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC));
     if (g_ImGuiReady) ImGui_ImplDX9_InvalidateDeviceObjects();
     HRESULT hr = g_OrigReset(device, pPresentationParameters);
-    LogMsg("[D3D9] OrigReset hr=0x%08X", (unsigned int)hr);
+    LogMsg("[D3D9] OrigReset hr=0x%08X (wndproc=%p, orig=%p, hook=%p)",
+        (unsigned int)hr, (void*)GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC), (void*)g_OrigWndProc, (void*)&HookedWndProc);
     if (SUCCEEDED(hr) && g_ImGuiReady)
     {
         ImGui_ImplDX9_CreateDeviceObjects();
