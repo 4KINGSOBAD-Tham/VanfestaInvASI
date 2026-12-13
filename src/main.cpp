@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <array>
+#include <vector>
 #include <unordered_map>
 
 #include <MinHook.h>
@@ -34,6 +35,13 @@ using rh = rakhook::hooker<rakhook::wrappers::minhook>;
 // -------------------------------------------------------------------------
 static constexpr uint8_t VF_INV_PACKET_ID    = 220;
 static constexpr uint8_t VF_SPEEDO_PACKET_ID = 221;
+static constexpr uint8_t VF_SHOP_PACKET_ID   = 222;
+
+static constexpr uint8_t SHOP_S2C_OPEN  = 1;
+static constexpr uint8_t SHOP_S2C_CASH  = 2;
+static constexpr uint8_t SHOP_S2C_CLOSE = 3;
+static constexpr uint8_t SHOP_C2S_BUY   = 1;
+static constexpr uint8_t SHOP_C2S_CLOSE = 2;
 static constexpr uint8_t INV_S2C_OPEN     = 1;
 static constexpr uint8_t INV_S2C_SYNC     = 2;
 static constexpr uint8_t INV_S2C_CLOSE    = 3;
@@ -76,6 +84,18 @@ struct SpeedoState {
     std::string vehName   = "Vehicle";
 };
 
+struct ShopItemEntry {
+    uint16_t itemId = 0;
+    int32_t  price  = 0;
+};
+
+struct ShopState {
+    uint16_t    shopId     = 0;
+    int32_t     playerCash = 0;
+    std::string shopName   = "Vanfesta Shop";
+    std::vector<ShopItemEntry> items;
+};
+
 // -------------------------------------------------------------------------
 // Global State
 // -------------------------------------------------------------------------
@@ -107,6 +127,7 @@ static std::unordered_map<uint16_t, ItemMeta> g_ItemRegistry = {
 static std::unordered_map<std::string, IDirect3DTexture9*> g_IconCache;
 static IDirect3DTexture9* g_MainBgTexture = nullptr;
 static IDirect3DTexture9* g_SpeedoBgTexture = nullptr;
+static IDirect3DTexture9* g_ShopBgTexture = nullptr;
 static ImFont* g_BigFont = nullptr;
 
 static SpeedoState g_Speedo{};
@@ -115,6 +136,17 @@ static float g_SmoothSpeed = 0.0f;
 static float g_SmoothRpm   = 850.0f;
 static float g_SmoothFuel  = 100.0f;
 static float g_SmoothHp    = 100.0f;
+
+static bool  g_ShopOpen      = false;
+static bool  g_PrevShopOpen  = false;
+static ShopState g_Shop{};
+static int   g_ShopSelIdx    = -1;
+static int   g_ShopBuyQty    = 1;
+static int   g_ShopSessionId = 1;
+static float g_ShopAnim      = 0.0f;
+static char  g_ShopSearchBuf[64] = "";
+
+static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen; }
 
 // Hook Typedefs
 using EndScene_t       = HRESULT(APIENTRY*)(IDirect3DDevice9*);
@@ -150,6 +182,27 @@ static void SendInvPacket(uint8_t subId, int arg1 = -1, int arg2 = -1)
     bs.Write(subId);
     if (arg1 >= 0) bs.Write(static_cast<uint8_t>(arg1));
     if (arg2 >= 0) bs.Write(static_cast<uint8_t>(arg2));
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendShopBuy(uint16_t shopId, uint16_t itemId, uint16_t qty)
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_SHOP_PACKET_ID);
+    bs.Write(SHOP_C2S_BUY);
+    bs.Write(shopId);
+    bs.Write(itemId);
+    bs.Write(qty);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendShopClose()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_SHOP_PACKET_ID);
+    bs.Write(SHOP_C2S_CLOSE);
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
@@ -221,6 +274,10 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     if (!g_SpeedoBgTexture)
     {
         g_SpeedoBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\speedo_bg.png");
+    }
+    if (!g_ShopBgTexture)
+    {
+        g_ShopBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\shop_bg.png");
     }
 }
 
@@ -702,6 +759,246 @@ static void RenderSpeedometerUI()
     ImGui::PopStyleVar();
 }
 
+static void RenderShopUI()
+{
+    if (!g_ShopOpen) return;
+
+    ShopState shopCopy{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        shopCopy = g_Shop;
+    }
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    g_ShopAnim += (1.0f - g_ShopAnim) * (std::min)(1.0f, dt * 13.0f);
+    if (g_ShopAnim > 0.995f) g_ShopAnim = 1.0f;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImVec2 center = vp->GetCenter();
+
+    float baseW = vp->Size.x * 0.64f;
+    if (baseW < 640.0f) baseW = 640.0f;
+    if (baseW > 900.0f) baseW = 900.0f;
+    float w = baseW * (0.94f + 0.06f * g_ShopAnim);
+    float h = w * (606.0f / 1159.0f);
+
+    ImVec2 winPos(center.x - w * 0.5f, center.y - h * 0.5f);
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar
+                           | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
+
+    ImGui::PushID(g_ShopSessionId + 10000);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_ShopAnim);
+    if (ImGui::Begin("##VanfestaShop", &g_ShopOpen, flags))
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p0 = winPos;
+        ImVec2 p1(p0.x + w, p0.y + h);
+        int a255 = static_cast<int>(255.0f * g_ShopAnim);
+
+        if (g_ShopBgTexture)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)g_ShopBgTexture, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+        }
+        else
+        {
+            dl->AddRectFilled(p0, p1, IM_COL32(14, 22, 27, static_cast<int>(240 * g_ShopAnim)), 12.0f);
+            dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(160 * g_ShopAnim)), 12.0f, 0, 1.5f);
+        }
+
+        // Header: ชื่อร้านค้า + ช่องค้นหา + เงินสด + ปุ่มปิด X
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * 0.305f, p0.y + h * 0.115f));
+        ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s", shopCopy.shopName.c_str());
+
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * 0.505f, p0.y + h * 0.104f));
+        ImGui::SetNextItemWidth(w * 0.19f);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.05f, 0.09f, 0.12f, 0.75f));
+        ImGui::InputTextWithHint("##shopsearch", "ค้นหาสินค้า...", g_ShopSearchBuf, sizeof(g_ShopSearchBuf));
+        ImGui::PopStyleColor();
+
+        char cashBuf[32];
+        snprintf(cashBuf, sizeof(cashBuf), "$%d", shopCopy.playerCash);
+        ImVec2 cashSz = ImGui::CalcTextSize(cashBuf);
+        dl->AddText(ImVec2(p0.x + w * 0.870f - cashSz.x, p0.y + h * 0.116f), IM_COL32(52, 211, 153, a255), cashBuf);
+
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * 0.900f, p0.y + h * 0.088f));
+        if (ImGui::InvisibleButton("##shopclose", ImVec2(w * 0.055f, h * 0.080f)))
+        {
+            g_ShopOpen = false;
+            SendShopClose();
+        }
+
+        // ฝั่งซ้าย: ตารางสินค้า Scroll เลื่อนได้ไม่จำกัด (3 คอลัมน์)
+        ImVec2 gridPos(p0.x + w * 0.075f, p0.y + h * 0.258f);
+        ImVec2 gridSize(w * 0.548f, h * 0.632f);
+        ImGui::SetCursorScreenPos(gridPos);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+        ImGui::BeginChild("##ShopScroll", gridSize, false);
+
+        auto toLowerStr = [](std::string s) {
+            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        };
+        std::string query = toLowerStr(g_ShopSearchBuf);
+
+        const float padX = 8.0f;
+        const float cardW = (gridSize.x - 16.0f - padX * 2.0f) / 3.0f;
+        const float cardH = cardW * 0.92f;
+        int col = 0;
+
+        for (int idx = 0; idx < static_cast<int>(shopCopy.items.size()); ++idx)
+        {
+            const ShopItemEntry& entry = shopCopy.items[idx];
+            ItemMeta meta = GetItemMeta(entry.itemId);
+            if (!query.empty())
+            {
+                if (toLowerStr(meta.name).find(query) == std::string::npos &&
+                    toLowerStr(meta.desc).find(query) == std::string::npos)
+                {
+                    continue;
+                }
+            }
+
+            if (col > 0) ImGui::SameLine(0.0f, padX);
+
+            ImGui::PushID(idx);
+            ImVec2 c0 = ImGui::GetCursorScreenPos();
+            ImVec2 c1(c0.x + cardW, c0.y + cardH);
+            ImGui::InvisibleButton("##card", ImVec2(cardW, cardH));
+            bool hov = ImGui::IsItemHovered();
+            bool sel = (g_ShopSelIdx == idx);
+
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+            {
+                g_ShopSelIdx = idx;
+                g_ShopBuyQty = 1;
+            }
+            if (hov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            {
+                g_ShopSelIdx = idx;
+                SendShopBuy(shopCopy.shopId, entry.itemId, 1);
+            }
+
+            ImDrawList* cdl = ImGui::GetWindowDrawList();
+            ImU32 bgCol = sel ? IM_COL32(20, 48, 46, 225) : (hov ? IM_COL32(28, 44, 54, 215) : IM_COL32(18, 28, 35, 195));
+            ImU32 bdCol = sel ? IM_COL32(52, 211, 153, 240) : (hov ? IM_COL32(56, 189, 248, 170) : IM_COL32(51, 75, 89, 130));
+            cdl->AddRectFilled(c0, c1, bgCol, 8.0f);
+            cdl->AddRect(c0, c1, bdCol, 8.0f, 0, sel ? 1.8f : 1.1f);
+
+            IDirect3DTexture9* iconTex = GetOrLoadIcon(meta.iconFile);
+            float iSz = cardH * 0.46f;
+            ImVec2 iMin(c0.x + (cardW - iSz) * 0.5f, c0.y + cardH * 0.11f);
+            ImVec2 iMax(iMin.x + iSz, iMin.y + iSz);
+            if (iconTex)
+                cdl->AddImage((ImTextureID)(intptr_t)iconTex, iMin, iMax);
+            else
+                cdl->AddCircleFilled(ImVec2((iMin.x + iMax.x) * 0.5f, (iMin.y + iMax.y) * 0.5f), iSz * 0.40f, IM_COL32(52, 211, 153, 220));
+
+            ImVec2 nSz = ImGui::CalcTextSize(meta.name.c_str());
+            cdl->AddText(ImVec2(c0.x + (cardW - nSz.x) * 0.5f, c0.y + cardH * 0.62f), IM_COL32(241, 245, 249, 255), meta.name.c_str());
+
+            char pBuf[24];
+            snprintf(pBuf, sizeof(pBuf), "$%d", entry.price);
+            ImVec2 pSz = ImGui::CalcTextSize(pBuf);
+            cdl->AddText(ImVec2(c0.x + (cardW - pSz.x) * 0.5f, c0.y + cardH * 0.78f), IM_COL32(52, 211, 153, 255), pBuf);
+
+            ImGui::PopID();
+            col = (col + 1) % 3;
+        }
+
+        if (shopCopy.items.empty())
+        {
+            ImGui::TextDisabled("ร้านค้านี้ยังไม่มีสินค้า (แอดมินเพิ่มได้ด้วย /addshopitem)");
+        }
+
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
+
+        // ฝั่งขวา: พรีวิวสินค้า + จำนวน +/- + ปุ่มซื้อเลย
+        ImVec2 rightPos(p0.x + w * 0.672f, p0.y + h * 0.268f);
+        ImVec2 rightSize(w * 0.248f, h * 0.615f);
+        ImGui::SetCursorScreenPos(rightPos);
+        ImGui::BeginChild("##ShopCheckout", rightSize, false, ImGuiWindowFlags_NoBackground);
+
+        if (g_ShopSelIdx >= 0 && g_ShopSelIdx < static_cast<int>(shopCopy.items.size()))
+        {
+            const ShopItemEntry& selItem = shopCopy.items[g_ShopSelIdx];
+            ItemMeta meta = GetItemMeta(selItem.itemId);
+            IDirect3DTexture9* iconTex = GetOrLoadIcon(meta.iconFile);
+
+            float pSz = rightSize.x * 0.34f;
+            ImGui::SetCursorPosX((rightSize.x - pSz) * 0.5f);
+            if (iconTex)
+                ImGui::Image((ImTextureID)(intptr_t)iconTex, ImVec2(pSz, pSz));
+            else
+                ImGui::Dummy(ImVec2(pSz, pSz));
+
+            ImGui::Spacing();
+            ImVec2 nmSz = ImGui::CalcTextSize(meta.name.c_str());
+            ImGui::SetCursorPosX((rightSize.x - nmSz.x) * 0.5f);
+            ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s", meta.name.c_str());
+
+            if (!meta.desc.empty())
+            {
+                ImGui::PushTextWrapPos(rightSize.x - 8.0f);
+                ImGui::TextDisabled("%s", meta.desc.c_str());
+                ImGui::PopTextWrapPos();
+            }
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            // ปุ่มเลือกจำนวน [-] 1 [+]
+            float qtyRowW = 128.0f;
+            ImGui::SetCursorPosX((rightSize.x - qtyRowW) * 0.5f);
+            if (ImGui::Button("-", ImVec2(32.0f, 28.0f)) && g_ShopBuyQty > 1) g_ShopBuyQty--;
+            ImGui::SameLine();
+            char qTxt[16];
+            snprintf(qTxt, sizeof(qTxt), " %d ", g_ShopBuyQty);
+            ImGui::SetNextItemWidth(44.0f);
+            ImGui::Text("%s", qTxt);
+            ImGui::SameLine();
+            if (ImGui::Button("+", ImVec2(32.0f, 28.0f)) && g_ShopBuyQty < 100) g_ShopBuyQty++;
+
+            ImGui::Spacing();
+            int totalCost = selItem.price * g_ShopBuyQty;
+            char totBuf[48];
+            snprintf(totBuf, sizeof(totBuf), "รวมทั้งหมด: $%d", totalCost);
+            ImVec2 tSz = ImGui::CalcTextSize(totBuf);
+            ImGui::SetCursorPosX((rightSize.x - tSz.x) * 0.5f);
+            ImGui::TextColored(
+                (shopCopy.playerCash >= totalCost) ? ImVec4(0.204f, 0.827f, 0.600f, 1.0f) : ImVec4(0.937f, 0.267f, 0.267f, 1.0f),
+                "%s", totBuf);
+
+            ImGui::SetCursorPosY(rightSize.y - 40.0f);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.063f, 0.725f, 0.506f, 0.90f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
+            if (ImGui::Button("ซื้อเลย", ImVec2(rightSize.x - 4.0f, 34.0f)))
+            {
+                SendShopBuy(shopCopy.shopId, selItem.itemId, static_cast<uint16_t>(g_ShopBuyQty));
+            }
+            ImGui::PopStyleColor(2);
+        }
+        else
+        {
+            const char* hint = "คลิกเลือกสินค้าด้านซ้าย";
+            ImVec2 hSz = ImGui::CalcTextSize(hint);
+            ImGui::SetCursorPos(ImVec2((rightSize.x - hSz.x) * 0.5f, rightSize.y * 0.45f));
+            ImGui::TextDisabled("%s", hint);
+        }
+
+        ImGui::EndChild();
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopID();
+}
+
 // -------------------------------------------------------------------------
 // RakHook Setup
 // -------------------------------------------------------------------------
@@ -852,6 +1149,54 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_SHOP_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, subId = 0;
+            bs.Read(dummyPid);
+            bs.Read(subId);
+
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            if (subId == SHOP_S2C_OPEN)
+            {
+                bs.Read(g_Shop.shopId);
+                bs.Read(g_Shop.playerCash);
+
+                uint8_t nameLen = 0;
+                if (bs.Read(nameLen) && nameLen > 0)
+                {
+                    std::string sn(nameLen, '\0');
+                    bs.Read(&sn[0], nameLen);
+                    g_Shop.shopName = sn;
+                }
+                else
+                {
+                    g_Shop.shopName = "Vanfesta Shop";
+                }
+
+                uint16_t count = 0;
+                bs.Read(count);
+                g_Shop.items.clear();
+                for (uint16_t k = 0; k < count; ++k)
+                {
+                    ShopItemEntry e{};
+                    if (!bs.Read(e.itemId) || !bs.Read(e.price)) break;
+                    g_Shop.items.push_back(e);
+                }
+                g_InvOpen = false;
+                g_ShopOpen = true;
+            }
+            else if (subId == SHOP_S2C_CASH)
+            {
+                bs.Read(g_Shop.playerCash);
+            }
+            else if (subId == SHOP_S2C_CLOSE)
+            {
+                g_ShopOpen = false;
+            }
+            return false;
+        }
+
         return true;
     };
 
@@ -866,7 +1211,12 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     // ล็อกเปิด-ปิดกระเป๋าเฉพาะปุ่ม F2 เท่านั้น (ไม่สนกดค้าง repeat)
     if (msg == WM_KEYDOWN && wParam == VK_F2 && !(lParam & 0x40000000))
     {
-        if (g_InvOpen)
+        if (g_ShopOpen)
+        {
+            g_ShopOpen = false;
+            SendShopClose();
+        }
+        else if (g_InvOpen)
         {
             g_InvOpen = false;
             SendInvPacket(INV_C2S_CLOSE);
@@ -878,12 +1228,12 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return TRUE;
     }
 
-    if (g_InvOpen)
+    if (IsAnyUiOpen())
     {
         if (msg == WM_KEYDOWN && wParam == VK_ESCAPE)
         {
-            g_InvOpen = false;
-            SendInvPacket(INV_C2S_CLOSE);
+            if (g_ShopOpen) { g_ShopOpen = false; SendShopClose(); }
+            if (g_InvOpen)  { g_InvOpen = false; SendInvPacket(INV_C2S_CLOSE); }
             return TRUE;
         }
 
@@ -915,16 +1265,16 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
 static BOOL WINAPI HookedSetCursorPos(int X, int Y)
 {
-    if (g_InvOpen) return TRUE;
+    if (IsAnyUiOpen()) return TRUE;
     return g_OrigSetCursorPos(X, Y);
 }
 
 static HRESULT STDMETHODCALLTYPE HookedGetDeviceState(IDirectInputDevice8A* dev, DWORD cbData, LPVOID lpvData)
 {
     HRESULT hr = g_OrigGetDeviceState(dev, cbData, lpvData);
-    if (SUCCEEDED(hr) && g_InvOpen && lpvData)
+    if (SUCCEEDED(hr) && IsAnyUiOpen() && lpvData)
     {
-        // ล้างค่าเมาส์/คีย์บอร์ด DirectInput ของ GTA ขณะเปิดกระเป๋า (กันกล้องหัน + กันตัวละครขยับ)
+        // ล้างค่าเมาส์/คีย์บอร์ด DirectInput ของ GTA ขณะเปิดกระเป๋าหรือร้านค้า
         ZeroMemory(lpvData, cbData);
     }
     return hr;
@@ -1020,9 +1370,31 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
             }
         }
 
-        io.MouseDrawCursor = g_InvOpen;
+        if (g_ShopOpen != g_PrevShopOpen)
+        {
+            g_PrevShopOpen = g_ShopOpen;
+            if (g_ShopOpen)
+            {
+                g_ShopSelIdx = g_Shop.items.empty() ? -1 : 0;
+                g_ShopBuyQty = 1;
+                g_ShopSessionId++;
+                g_ShopAnim = 0.0f;
+                g_ShopSearchBuf[0] = '\0';
+            }
+            else if (!g_InvOpen)
+            {
+                g_NeedEmptyFrame = true;
+                SetCursor(nullptr);
+                if (GetCapture() == g_hWnd) ReleaseCapture();
+                io.ClearInputKeys();
+                io.AddMouseButtonEvent(0, false);
+                io.AddMouseButtonEvent(1, false);
+            }
+        }
 
-        if (g_InvOpen || g_Speedo.active || g_SpeedoAlpha > 0.01f)
+        io.MouseDrawCursor = IsAnyUiOpen();
+
+        if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f)
         {
             g_NeedEmptyFrame = true;
             ImGui_ImplDX9_NewFrame();
@@ -1031,6 +1403,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
             RenderSpeedometerUI();
             RenderInventoryUI();
+            RenderShopUI();
 
             ImGui::EndFrame();
             ImGui::Render();
