@@ -1517,6 +1517,38 @@ static void InitRakHookIfReady()
 // -------------------------------------------------------------------------
 static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    // ล้างสถานะปุ่ม/เมาส์ ImGui เสมอเมื่อพับจอ (เสียโฟกัส) หรือสลับกลับเข้าเกม เพื่อกัน UI ค้างหลัง Alt+Tab
+    if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATEAPP && wParam == FALSE) || (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE))
+    {
+        if (g_ImGuiReady)
+        {
+            ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam);
+            ImGuiIO& io = ImGui::GetIO();
+            io.ClearInputKeys();
+            io.AddMouseButtonEvent(0, false);
+            io.AddMouseButtonEvent(1, false);
+            io.AddMouseButtonEvent(2, false);
+        }
+        if (GetCapture() == hwnd) ReleaseCapture();
+        ClipCursor(nullptr);
+    }
+    else if (msg == WM_SETFOCUS || (msg == WM_ACTIVATEAPP && wParam == TRUE))
+    {
+        if (g_ImGuiReady)
+        {
+            ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam);
+            ImGuiIO& io = ImGui::GetIO();
+            io.ClearInputKeys();
+            io.AddMouseButtonEvent(0, false);
+            io.AddMouseButtonEvent(1, false);
+            io.AddMouseButtonEvent(2, false);
+        }
+        if (IsAnyUiOpen())
+        {
+            ClipCursor(nullptr);
+        }
+    }
+
     // ล็อกเปิด-ปิดกระเป๋าเฉพาะปุ่ม F2 และร้านค้าเฉพาะปุ่ม N ใน ASI เท่านั้น (ไม่สนตอนพิมพ์แชท/Dialog/หน้า Login)
     if (msg == WM_KEYDOWN && !(lParam & 0x40000000) && !g_AuthOpen && !IsSampTyping())
     {
@@ -1740,30 +1772,33 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
         io.MouseDrawCursor = IsAnyUiOpen();
 
-        if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f)
+        if (device->TestCooperativeLevel() == D3D_OK)
         {
-            g_NeedEmptyFrame = true;
-            ImGui_ImplDX9_NewFrame();
-            ImGui_ImplWin32_NewFrame();
-            ImGui::NewFrame();
+            if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f)
+            {
+                g_NeedEmptyFrame = true;
+                ImGui_ImplDX9_NewFrame();
+                ImGui_ImplWin32_NewFrame();
+                ImGui::NewFrame();
 
-            RenderSpeedometerUI();
-            RenderInventoryUI();
-            RenderShopUI();
-            RenderAuthUI();
+                RenderSpeedometerUI();
+                RenderInventoryUI();
+                RenderShopUI();
+                RenderAuthUI();
 
-            ImGui::EndFrame();
-            ImGui::Render();
-            ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
-        }
-        else if (g_NeedEmptyFrame)
-        {
-            // รัน 1 เฟรมว่างตอนปิดกระเป๋า เพื่อให้ ImGui ปิด Popup/Window ทั้งหมดและเคลียร์ WantCaptureMouse=0 ทันที
-            g_NeedEmptyFrame = false;
-            ImGui_ImplDX9_NewFrame();
-            ImGui_ImplWin32_NewFrame();
-            ImGui::NewFrame();
-            ImGui::EndFrame();
+                ImGui::EndFrame();
+                ImGui::Render();
+                ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+            }
+            else if (g_NeedEmptyFrame)
+            {
+                // รัน 1 เฟรมว่างตอนปิดกระเป๋า เพื่อให้ ImGui ปิด Popup/Window ทั้งหมดและเคลียร์ WantCaptureMouse=0 ทันที
+                g_NeedEmptyFrame = false;
+                ImGui_ImplDX9_NewFrame();
+                ImGui_ImplWin32_NewFrame();
+                ImGui::NewFrame();
+                ImGui::EndFrame();
+            }
         }
     }
 
@@ -1774,7 +1809,15 @@ static HRESULT APIENTRY HookedReset(IDirect3DDevice9* device, D3DPRESENT_PARAMET
 {
     if (g_ImGuiReady) ImGui_ImplDX9_InvalidateDeviceObjects();
     HRESULT hr = g_OrigReset(device, pPresentationParameters);
-    if (SUCCEEDED(hr) && g_ImGuiReady) ImGui_ImplDX9_CreateDeviceObjects();
+    if (SUCCEEDED(hr) && g_ImGuiReady)
+    {
+        ImGui_ImplDX9_CreateDeviceObjects();
+        ImGuiIO& io = ImGui::GetIO();
+        io.ClearInputKeys();
+        io.AddMouseButtonEvent(0, false);
+        io.AddMouseButtonEvent(1, false);
+        io.AddMouseButtonEvent(2, false);
+    }
     return hr;
 }
 
