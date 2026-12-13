@@ -1517,7 +1517,20 @@ static void InitRakHookIfReady()
 // -------------------------------------------------------------------------
 static ULONGLONG g_LastWndProcTick = 0;
 static bool g_WndProcGotLBtn = false;
-static bool g_ForceUiRefresh = false;
+static int  g_UiReopenWaitFrames = 0;
+static int  g_UiReopenOffFrames  = 0;
+static bool g_SavedInvOpen = false;
+static bool g_SavedShopOpen = false;
+static bool g_SavedAuthOpen = false;
+
+static void ScheduleUiReopen(int waitFrames)
+{
+    if (g_UiReopenOffFrames > 0) return;
+    if (IsAnyUiOpen())
+    {
+        g_UiReopenWaitFrames = waitFrames;
+    }
+}
 
 static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
@@ -1562,7 +1575,7 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         if (IsAnyUiOpen())
         {
             ClipCursor(nullptr);
-            g_ForceUiRefresh = true;
+            ScheduleUiReopen(15);
         }
     }
 
@@ -1605,6 +1618,12 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
     if (IsAnyUiOpen())
     {
+        if (msg == WM_KEYDOWN && !(lParam & 0x40000000) && wParam == VK_F5)
+        {
+            ScheduleUiReopen(1);
+            return TRUE;
+        }
+
         if (msg == WM_KEYDOWN && wParam == VK_ESCAPE && !g_AuthOpen)
         {
             if (g_ShopOpen) { g_ShopOpen = false; SendShopClose(); }
@@ -1722,6 +1741,36 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
             LogMsg("[WNDPROC] Restored HookedWndProc after game reset g_OrigWndProc (%p)", (void*)curProc);
         }
 
+        // รี UI อัตโนมัติแบบปิดจริง 4 เฟรมแล้วเปิดกลับหลัง Alt+Tab / Reset (เหมือนกดปิด-เปิดใหม่เอง)
+        if (g_UiReopenWaitFrames > 0)
+        {
+            g_UiReopenWaitFrames--;
+            if (g_UiReopenWaitFrames == 0 && IsAnyUiOpen() && g_UiReopenOffFrames == 0)
+            {
+                g_SavedInvOpen = g_InvOpen;
+                g_SavedShopOpen = g_ShopOpen;
+                g_SavedAuthOpen = g_AuthOpen;
+                g_InvOpen = false;
+                g_ShopOpen = false;
+                g_AuthOpen = false;
+                g_UiReopenOffFrames = 4;
+                LogMsg("[UI] Auto-reopen: temporarily closed UIs (inv=%d shop=%d auth=%d)",
+                    (int)g_SavedInvOpen, (int)g_SavedShopOpen, (int)g_SavedAuthOpen);
+            }
+        }
+        else if (g_UiReopenOffFrames > 0)
+        {
+            g_UiReopenOffFrames--;
+            if (g_UiReopenOffFrames == 0)
+            {
+                if (g_SavedInvOpen) g_InvOpen = true;
+                if (g_SavedShopOpen) g_ShopOpen = true;
+                if (g_SavedAuthOpen) g_AuthOpen = true;
+                g_SavedInvOpen = g_SavedShopOpen = g_SavedAuthOpen = false;
+                LogMsg("[UI] Auto-reopen: restored UIs");
+            }
+        }
+
         if (IsAnyUiOpen() && GetForegroundWindow() == g_hWnd)
         {
             ClipCursor(nullptr);
@@ -1804,27 +1853,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
         HRESULT coop = device->TestCooperativeLevel();
         if (coop == D3D_OK)
         {
-            if (g_ForceUiRefresh)
-            {
-                // จำลองการปิด-เปิด UI 1 เฟรมว่างอัตโนมัติหลัง Alt+Tab / Reset เพื่อล้างสถานะค้างใน ImGui
-                g_ForceUiRefresh = false;
-                g_BagSessionId++;
-                g_ShopSessionId++;
-                g_AuthSessionId++;
-                SetCursor(nullptr);
-                if (GetCapture() == g_hWnd) ReleaseCapture();
-                ClipCursor(nullptr);
-                io.ClearInputKeys();
-                io.AddMouseButtonEvent(0, false);
-                io.AddMouseButtonEvent(1, false);
-                io.AddMouseButtonEvent(2, false);
-                ImGui_ImplDX9_NewFrame();
-                ImGui_ImplWin32_NewFrame();
-                ImGui::NewFrame();
-                ImGui::EndFrame();
-                LogMsg("[UI] Auto-refreshed UI state after Reset/Focus");
-            }
-            else if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f)
+            if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f)
             {
                 g_NeedEmptyFrame = true;
                 ImGui_ImplDX9_NewFrame();
@@ -1884,7 +1913,10 @@ static HRESULT APIENTRY HookedReset(IDirect3DDevice9* device, D3DPRESENT_PARAMET
     if (SUCCEEDED(hr) && g_ImGuiReady)
     {
         g_WndProcGotLBtn = false;
-        g_ForceUiRefresh = true;
+        if (IsAnyUiOpen() && g_UiReopenOffFrames == 0)
+        {
+            g_UiReopenWaitFrames = 15;
+        }
         ImGui_ImplDX9_CreateDeviceObjects();
         ImGuiIO& io = ImGui::GetIO();
         io.ClearInputKeys();
