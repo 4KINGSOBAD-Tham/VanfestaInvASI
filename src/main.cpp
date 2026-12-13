@@ -901,7 +901,9 @@ static void RenderShopUI()
             if (hov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
             {
                 g_ShopSelIdx = idx;
+                g_ShopOpen = false;
                 SendShopBuy(shopCopy.shopId, entry.itemId, 1);
+                SendShopClose();
             }
 
             ImDrawList* cdl = ImGui::GetWindowDrawList();
@@ -1002,7 +1004,9 @@ static void RenderShopUI()
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
             if (ImGui::Button("ซื้อเลย", ImVec2(rightSize.x - 8.0f, btnH)))
             {
+                g_ShopOpen = false;
                 SendShopBuy(shopCopy.shopId, selItem.itemId, static_cast<uint16_t>(g_ShopBuyQty));
+                SendShopClose();
             }
             ImGui::PopStyleColor(2);
         }
