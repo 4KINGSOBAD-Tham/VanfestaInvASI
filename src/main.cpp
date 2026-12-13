@@ -1516,12 +1516,22 @@ static void InitRakHookIfReady()
 // Window & D3D9 Hooks
 // -------------------------------------------------------------------------
 static ULONGLONG g_LastWndProcTick = 0;
+static bool g_WndProcGotLBtn = false;
 
 static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_KEYDOWN || msg == WM_CHAR)
     {
         g_LastWndProcTick = GetTickCount64();
+    }
+    if (msg == WM_LBUTTONDOWN)
+    {
+        g_WndProcGotLBtn = true;
+        LogMsg("[WNDPROC] LBUTTONDOWN ui=%d", (int)IsAnyUiOpen());
+    }
+    else if (msg == WM_LBUTTONUP)
+    {
+        g_WndProcGotLBtn = true;
     }
     // ล้างสถานะปุ่ม/เมาส์ ImGui เสมอเมื่อพับจอ (เสียโฟกัส) หรือสลับกลับเข้าเกม เพื่อกัน UI ค้างหลัง Alt+Tab
     if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATEAPP && wParam == FALSE) || (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE))
@@ -1653,9 +1663,10 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
         s_LastTopDiag = nowTop;
         HRESULT topCoop = device->TestCooperativeLevel();
         ImGuiIO& topIo = ImGui::GetIO();
-        LogMsg("[DIAG] TopEndScene dev=%p coop=0x%08X ui=%d m=(%.1f,%.1f) fg=%p wndAge=%llu",
+        LogMsg("[DIAG] TopEndScene dev=%p coop=0x%08X ui=%d m=(%.1f,%.1f) down0=%d wantM=%d fg=%p focus=%p wndAge=%llu",
             (void*)device, (unsigned int)topCoop, (int)IsAnyUiOpen(),
-            topIo.MousePos.x, topIo.MousePos.y, (void*)GetForegroundWindow(),
+            topIo.MousePos.x, topIo.MousePos.y, (int)topIo.MouseDown[0], (int)topIo.WantCaptureMouse,
+            (void*)GetForegroundWindow(), (void*)GetFocus(),
             (unsigned long long)(nowTop - g_LastWndProcTick));
     }
 
@@ -1821,6 +1832,11 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                     if (GetForegroundWindow() == g_hWnd)
                     {
                         SetCursor(nullptr);
+                        bool asyncL = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+                        if (!g_WndProcGotLBtn && asyncL != io.MouseDown[0])
+                        {
+                            io.AddMouseButtonEvent(0, asyncL);
+                        }
                     }
                 }
                 ImGui::NewFrame();
@@ -1860,6 +1876,7 @@ static HRESULT APIENTRY HookedReset(IDirect3DDevice9* device, D3DPRESENT_PARAMET
         (unsigned int)hr, (void*)GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC), (void*)g_OrigWndProc, (void*)&HookedWndProc);
     if (SUCCEEDED(hr) && g_ImGuiReady)
     {
+        g_WndProcGotLBtn = false;
         ImGui_ImplDX9_CreateDeviceObjects();
         ImGuiIO& io = ImGui::GetIO();
         io.ClearInputKeys();
