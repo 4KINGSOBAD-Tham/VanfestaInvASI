@@ -809,12 +809,12 @@ static void RenderShopUI()
             dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(160 * g_ShopAnim)), 12.0f, 0, 1.5f);
         }
 
-        // Header: ชื่อร้านค้า + ช่องค้นหา + เงินสด + ปุ่มปิด X (จัดให้อยู่กลางแถบหัว)
-        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * 0.320f, p0.y + h * 0.142f));
+        // Header: ชื่อร้านค้า + ช่องค้นหา + เงินสด + ปุ่มปิด X (พ้นโลโก้ซ้ายพอดี)
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * 0.365f, p0.y + h * 0.142f));
         ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s", shopCopy.shopName.c_str());
 
-        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * 0.465f, p0.y + h * 0.128f));
-        ImGui::SetNextItemWidth(w * 0.22f);
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * 0.485f, p0.y + h * 0.128f));
+        ImGui::SetNextItemWidth(w * 0.20f);
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.05f, 0.09f, 0.12f, 0.75f));
         ImGui::InputTextWithHint("##shopsearch", "ค้นหา...", g_ShopSearchBuf, sizeof(g_ShopSearchBuf));
         ImGui::PopStyleColor();
@@ -918,9 +918,9 @@ static void RenderShopUI()
         ImGui::EndChild();
         ImGui::PopStyleColor(2);
 
-        // ฝั่งขวา: พรีวิวสินค้า + จำนวน +/- + ปุ่มซื้อเลย (พอดีกรอบขวา)
-        ImVec2 rightPos(p0.x + w * 0.664f, p0.y + h * 0.308f);
-        ImVec2 rightSize(w * 0.244f, h * 0.556f);
+        // ฝั่งขวา: พรีวิวสินค้า + จำนวน +/- + ปุ่มซื้อเลย (มีระยะขอบซ้าย-ขวาพอดีไม่ชิดเส้น)
+        ImVec2 rightPos(p0.x + w * 0.684f, p0.y + h * 0.312f);
+        ImVec2 rightSize(w * 0.214f, h * 0.546f);
         ImGui::SetCursorScreenPos(rightPos);
         ImGui::BeginChild("##ShopCheckout", rightSize, false, ImGuiWindowFlags_NoBackground);
 
@@ -943,6 +943,9 @@ static void RenderShopUI()
 
             if (!meta.desc.empty())
             {
+                ImVec2 dSz = ImGui::CalcTextSize(meta.desc.c_str(), nullptr, false, rightSize.x - 10.0f);
+                if (dSz.x < rightSize.x - 10.0f)
+                    ImGui::SetCursorPosX((rightSize.x - dSz.x) * 0.5f);
                 ImGui::PushTextWrapPos(rightSize.x - 6.0f);
                 ImGui::TextDisabled("%s", meta.desc.c_str());
                 ImGui::PopTextWrapPos();
