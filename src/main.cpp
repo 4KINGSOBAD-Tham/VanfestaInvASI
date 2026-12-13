@@ -1646,6 +1646,19 @@ static HRESULT STDMETHODCALLTYPE HookedGetDeviceState(IDirectInputDevice8A* dev,
 
 static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 {
+    static ULONGLONG s_LastTopDiag = 0;
+    ULONGLONG nowTop = GetTickCount64();
+    if (g_ImGuiReady && nowTop - s_LastTopDiag >= 2000)
+    {
+        s_LastTopDiag = nowTop;
+        HRESULT topCoop = device->TestCooperativeLevel();
+        ImGuiIO& topIo = ImGui::GetIO();
+        LogMsg("[DIAG] TopEndScene dev=%p coop=0x%08X ui=%d m=(%.1f,%.1f) fg=%p wndAge=%llu",
+            (void*)device, (unsigned int)topCoop, (int)IsAnyUiOpen(),
+            topIo.MousePos.x, topIo.MousePos.y, (void*)GetForegroundWindow(),
+            (unsigned long long)(nowTop - g_LastWndProcTick));
+    }
+
     if (!g_ImGuiReady)
     {
         g_pDevice = device;
@@ -1820,17 +1833,6 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 ImGui::EndFrame();
                 ImGui::Render();
                 ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
-
-                static ULONGLONG s_LastDiagTick = 0;
-                ULONGLONG nowDiag = GetTickCount64();
-                if (nowDiag - s_LastDiagTick >= 3000)
-                {
-                    s_LastDiagTick = nowDiag;
-                    LogMsg("[DIAG] EndScene ok coop=0x%08X m=(%.1f,%.1f) down0=%d fg=%p hwnd=%p wndAge=%llu",
-                        (unsigned int)coop, io.MousePos.x, io.MousePos.y, (int)io.MouseDown[0],
-                        (void*)GetForegroundWindow(), (void*)g_hWnd,
-                        (unsigned long long)(nowDiag - g_LastWndProcTick));
-                }
             }
             else if (g_NeedEmptyFrame)
             {
