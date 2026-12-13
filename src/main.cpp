@@ -918,11 +918,11 @@ static void RenderShopUI()
         ImGui::EndChild();
         ImGui::PopStyleColor(2);
 
-        // ฝั่งขวา: พรีวิวสินค้า + จำนวน +/- + ปุ่มซื้อเลย (มีระยะขอบซ้าย-ขวาพอดีไม่ชิดเส้น)
-        ImVec2 rightPos(p0.x + w * 0.684f, p0.y + h * 0.312f);
-        ImVec2 rightSize(w * 0.214f, h * 0.546f);
+        // ฝั่งขวา: พรีวิวสินค้า + จำนวน +/- + ปุ่มซื้อเลย (จัดกึ่งกลางและเว้นระยะไม่ให้ปุ่มทับตัวหนังสือ)
+        ImVec2 rightPos(p0.x + w * 0.672f, p0.y + h * 0.294f);
+        ImVec2 rightSize(w * 0.226f, h * 0.585f);
         ImGui::SetCursorScreenPos(rightPos);
-        ImGui::BeginChild("##ShopCheckout", rightSize, false, ImGuiWindowFlags_NoBackground);
+        ImGui::BeginChild("##ShopCheckout", rightSize, false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
 
         if (g_ShopSelIdx >= 0 && g_ShopSelIdx < static_cast<int>(shopCopy.items.size()))
         {
@@ -930,7 +930,7 @@ static void RenderShopUI()
             ItemMeta meta = GetItemMeta(selItem.itemId);
             IDirect3DTexture9* iconTex = GetOrLoadIcon(meta.iconFile);
 
-            float pSz = rightSize.x * 0.26f;
+            float pSz = rightSize.x * 0.23f;
             ImGui::SetCursorPosX((rightSize.x - pSz) * 0.5f);
             if (iconTex)
                 ImGui::Image((ImTextureID)(intptr_t)iconTex, ImVec2(pSz, pSz));
@@ -951,11 +951,14 @@ static void RenderShopUI()
                 ImGui::PopTextWrapPos();
             }
 
-            ImGui::Separator();
+            // วางแถว +/-, ราคารวม, และปุ่มซื้อเลยอิงจากด้านล่างขึ้นมา ไม่ทับกันแน่นอน
+            float btnH = 26.0f;
+            float btnY = rightSize.y - btnH - 4.0f;
+            float totY = btnY - 20.0f;
+            float qtyY = totY - 26.0f;
 
-            // ปุ่มเลือกจำนวน [-] 1 [+]
-            float qtyRowW = 104.0f;
-            ImGui::SetCursorPosX((rightSize.x - qtyRowW) * 0.5f);
+            float qtyRowW = 96.0f;
+            ImGui::SetCursorPos(ImVec2((rightSize.x - qtyRowW) * 0.5f, qtyY));
             if (ImGui::Button("-", ImVec2(26.0f, 22.0f)) && g_ShopBuyQty > 1) g_ShopBuyQty--;
             ImGui::SameLine();
             char qTxt[16];
@@ -968,15 +971,15 @@ static void RenderShopUI()
             char totBuf[48];
             snprintf(totBuf, sizeof(totBuf), "รวม: $%d", totalCost);
             ImVec2 tSz = ImGui::CalcTextSize(totBuf);
-            ImGui::SetCursorPosX((rightSize.x - tSz.x) * 0.5f);
+            ImGui::SetCursorPos(ImVec2((rightSize.x - tSz.x) * 0.5f, totY));
             ImGui::TextColored(
                 (shopCopy.playerCash >= totalCost) ? ImVec4(0.204f, 0.827f, 0.600f, 1.0f) : ImVec4(0.937f, 0.267f, 0.267f, 1.0f),
                 "%s", totBuf);
 
-            ImGui::SetCursorPosY(rightSize.y - 30.0f);
+            ImGui::SetCursorPos(ImVec2(4.0f, btnY));
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.063f, 0.725f, 0.506f, 0.90f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
-            if (ImGui::Button("ซื้อเลย", ImVec2(rightSize.x - 4.0f, 28.0f)))
+            if (ImGui::Button("ซื้อเลย", ImVec2(rightSize.x - 8.0f, btnH)))
             {
                 SendShopBuy(shopCopy.shopId, selItem.itemId, static_cast<uint16_t>(g_ShopBuyQty));
             }
