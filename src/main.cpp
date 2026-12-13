@@ -36,6 +36,13 @@ using rh = rakhook::hooker<rakhook::wrappers::minhook>;
 static constexpr uint8_t VF_INV_PACKET_ID    = 220;
 static constexpr uint8_t VF_SPEEDO_PACKET_ID = 221;
 static constexpr uint8_t VF_SHOP_PACKET_ID   = 222;
+static constexpr uint8_t VF_AUTH_PACKET_ID   = 223;
+
+static constexpr uint8_t AUTH_S2C_OPEN     = 1;
+static constexpr uint8_t AUTH_S2C_CLOSE    = 2;
+static constexpr uint8_t AUTH_C2S_LOGIN    = 1;
+static constexpr uint8_t AUTH_C2S_REGISTER = 2;
+static constexpr uint8_t AUTH_C2S_QUIT     = 3;
 
 static constexpr uint8_t SHOP_S2C_OPEN  = 1;
 static constexpr uint8_t SHOP_S2C_CASH  = 2;
@@ -97,6 +104,12 @@ struct ShopState {
     std::vector<ShopItemEntry> items;
 };
 
+struct AuthState {
+    uint8_t     mode = 1; // 1 = Login, 0 = Register
+    std::string username;
+    std::string errMsg;
+};
+
 // -------------------------------------------------------------------------
 // Global State
 // -------------------------------------------------------------------------
@@ -129,6 +142,7 @@ static std::unordered_map<std::string, IDirect3DTexture9*> g_IconCache;
 static IDirect3DTexture9* g_MainBgTexture = nullptr;
 static IDirect3DTexture9* g_SpeedoBgTexture = nullptr;
 static IDirect3DTexture9* g_ShopBgTexture = nullptr;
+static IDirect3DTexture9* g_AuthBgTexture = nullptr;
 static ImFont* g_BigFont = nullptr;
 
 static SpeedoState g_Speedo{};
@@ -147,7 +161,17 @@ static int   g_ShopSessionId = 1;
 static float g_ShopAnim      = 0.0f;
 static char  g_ShopSearchBuf[64] = "";
 
-static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen; }
+static bool  g_AuthOpen      = false;
+static bool  g_PrevAuthOpen  = false;
+static AuthState g_Auth{};
+static char  g_AuthPassBuf[64]  = "";
+static char  g_AuthPass2Buf[64] = "";
+static char  g_AuthLocalErr[128] = "";
+static int   g_AuthGender    = 1;
+static int   g_AuthSessionId = 1;
+static float g_AuthAnim      = 0.0f;
+
+static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen; }
 
 // Hook Typedefs
 using EndScene_t       = HRESULT(APIENTRY*)(IDirect3DDevice9*);
@@ -213,6 +237,40 @@ static void SendShopReqOpen()
     RakNet::BitStream bs;
     bs.Write(VF_SHOP_PACKET_ID);
     bs.Write(SHOP_C2S_REQ_OPEN);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendAuthLogin(const char* pass)
+{
+    if (!g_RakHookReady) return;
+    uint8_t len = static_cast<uint8_t>((std::min)(strlen(pass), size_t(63)));
+    RakNet::BitStream bs;
+    bs.Write(VF_AUTH_PACKET_ID);
+    bs.Write(AUTH_C2S_LOGIN);
+    bs.Write(len);
+    if (len > 0) bs.Write(pass, len);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendAuthRegister(uint8_t gender, const char* pass)
+{
+    if (!g_RakHookReady) return;
+    uint8_t len = static_cast<uint8_t>((std::min)(strlen(pass), size_t(63)));
+    RakNet::BitStream bs;
+    bs.Write(VF_AUTH_PACKET_ID);
+    bs.Write(AUTH_C2S_REGISTER);
+    bs.Write(gender);
+    bs.Write(len);
+    if (len > 0) bs.Write(pass, len);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendAuthQuit()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_AUTH_PACKET_ID);
+    bs.Write(AUTH_C2S_QUIT);
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
@@ -299,6 +357,10 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     if (!g_ShopBgTexture)
     {
         g_ShopBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\shop_bg.png");
+    }
+    if (!g_AuthBgTexture)
+    {
+        g_AuthBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\auth_bg.png");
     }
 }
 
@@ -653,6 +715,153 @@ static void RenderInventoryUI()
                 SendInvPacket(INV_C2S_CLOSE);
             }
         }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopID();
+}
+
+static void RenderAuthUI()
+{
+    if (!g_AuthOpen) return;
+
+    AuthState authCopy{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        authCopy = g_Auth;
+    }
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    g_AuthAnim += (1.0f - g_AuthAnim) * (std::min)(1.0f, dt * 12.0f);
+    if (g_AuthAnim > 0.995f) g_AuthAnim = 1.0f;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImVec2 center = vp->GetCenter();
+
+    float baseW = vp->Size.x * 0.54f;
+    if (baseW < 560.0f) baseW = 560.0f;
+    if (baseW > 780.0f) baseW = 780.0f;
+    float w = baseW * (0.94f + 0.06f * g_AuthAnim);
+    float h = w * (590.0f / 1146.0f);
+
+    ImVec2 winPos(center.x - w * 0.5f, center.y - h * 0.5f);
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar
+                           | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
+
+    ImGui::PushID(g_AuthSessionId + 20000);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_AuthAnim);
+    if (ImGui::Begin("##VanfestaAuth", nullptr, flags))
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p0 = winPos;
+        ImVec2 p1(p0.x + w, p0.y + h);
+        int a255 = static_cast<int>(255.0f * g_AuthAnim);
+
+        if (g_AuthBgTexture)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)g_AuthBgTexture, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+        }
+        else
+        {
+            dl->AddRectFilled(p0, p1, IM_COL32(14, 22, 27, static_cast<int>(240 * g_AuthAnim)), 12.0f);
+            dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(160 * g_AuthAnim)), 12.0f, 0, 1.5f);
+        }
+
+        // กรอบขวาของ auth_bg.png (X=540..1090, Y=57..539 จาก 1146x590)
+        ImVec2 rightPos(p0.x + w * (574.0f / 1146.0f), p0.y + h * (86.0f / 590.0f));
+        ImVec2 rightSize(w * (484.0f / 1146.0f), h * (420.0f / 590.0f));
+        ImGui::SetCursorScreenPos(rightPos);
+        ImGui::BeginChild("##AuthForm", rightSize, false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+
+        bool isLogin = (authCopy.mode != 0);
+        ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), isLogin ? "เข้าสู่ระบบ | VANFESTA LEGACY" : "สมัครสมาชิกใหม่ | VANFESTA LEGACY");
+        ImGui::Text("ตัวละคร: %s", authCopy.username.c_str());
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        const char* showErr = (g_AuthLocalErr[0] != '\0') ? g_AuthLocalErr : authCopy.errMsg.c_str();
+        if (showErr[0] != '\0')
+        {
+            ImGui::PushTextWrapPos(rightSize.x - 8.0f);
+            ImGui::TextColored(ImVec4(0.937f, 0.267f, 0.267f, 1.0f), "%s", showErr);
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+        }
+
+        if (isLogin)
+        {
+            ImGui::TextDisabled("กรุณากรอกรหัสผ่านเพื่อเข้าสู่เมือง:");
+            ImGui::SetNextItemWidth(rightSize.x - 8.0f);
+            bool submitEnter = ImGui::InputTextWithHint("##loginpass", "กรอกรหัสผ่าน...", g_AuthPassBuf, sizeof(g_AuthPassBuf),
+                ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.063f, 0.725f, 0.506f, 0.92f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
+            bool clickedLogin = ImGui::Button("เข้าสู่ระบบ", ImVec2(rightSize.x - 8.0f, 34.0f));
+            ImGui::PopStyleColor(2);
+
+            if (submitEnter || clickedLogin)
+            {
+                g_AuthLocalErr[0] = '\0';
+                SendAuthLogin(g_AuthPassBuf);
+            }
+        }
+        else
+        {
+            ImGui::TextDisabled("ตั้งรหัสผ่านใหม่ (4 - 32 ตัวอักษร):");
+            ImGui::SetNextItemWidth(rightSize.x - 8.0f);
+            ImGui::InputTextWithHint("##regpass1", "กรอกรหัสผ่านใหม่...", g_AuthPassBuf, sizeof(g_AuthPassBuf), ImGuiInputTextFlags_Password);
+
+            ImGui::TextDisabled("ยืนยันรหัสผ่านอีกครั้ง:");
+            ImGui::SetNextItemWidth(rightSize.x - 8.0f);
+            ImGui::InputTextWithHint("##regpass2", "ยืนยันรหัสผ่าน...", g_AuthPass2Buf, sizeof(g_AuthPass2Buf), ImGuiInputTextFlags_Password);
+
+            ImGui::Spacing();
+            ImGui::TextDisabled("เลือกเพศตัวละคร:");
+            float halfW = (rightSize.x - 16.0f) * 0.5f;
+            ImGui::PushStyleColor(ImGuiCol_Button, (g_AuthGender == 1) ? ImVec4(0.055f, 0.647f, 0.914f, 0.85f) : ImVec4(0.118f, 0.176f, 0.216f, 1.0f));
+            if (ImGui::Button("เพศชาย", ImVec2(halfW, 28.0f))) g_AuthGender = 1;
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button, (g_AuthGender == 2) ? ImVec4(0.925f, 0.282f, 0.600f, 0.85f) : ImVec4(0.118f, 0.176f, 0.216f, 1.0f));
+            if (ImGui::Button("เพศหญิง", ImVec2(halfW, 28.0f))) g_AuthGender = 2;
+            ImGui::PopStyleColor();
+
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.063f, 0.725f, 0.506f, 0.92f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
+            if (ImGui::Button("สมัครสมาชิก", ImVec2(rightSize.x - 8.0f, 34.0f)))
+            {
+                size_t len1 = strlen(g_AuthPassBuf);
+                if (len1 < 4 || len1 > 32)
+                {
+                    snprintf(g_AuthLocalErr, sizeof(g_AuthLocalErr), "รหัสผ่านต้องมีความยาว 4 - 32 ตัวอักษร");
+                }
+                else if (strcmp(g_AuthPassBuf, g_AuthPass2Buf) != 0)
+                {
+                    snprintf(g_AuthLocalErr, sizeof(g_AuthLocalErr), "รหัสผ่านทั้งสองช่องไม่ตรงกัน");
+                }
+                else
+                {
+                    g_AuthLocalErr[0] = '\0';
+                    SendAuthRegister(static_cast<uint8_t>(g_AuthGender), g_AuthPassBuf);
+                }
+            }
+            ImGui::PopStyleColor(2);
+        }
+
+        ImGui::SetCursorPosY(rightSize.y - 30.0f);
+        if (ImGui::Button("ออกเกม", ImVec2(rightSize.x - 8.0f, 26.0f)))
+        {
+            SendAuthQuit();
+        }
+
+        ImGui::EndChild();
     }
     ImGui::End();
     ImGui::PopStyleVar();
@@ -1025,6 +1234,153 @@ static void RenderShopUI()
     ImGui::PopID();
 }
 
+static void RenderAuthUI()
+{
+    if (!g_AuthOpen) return;
+
+    AuthState authCopy{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        authCopy = g_Auth;
+    }
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    g_AuthAnim += (1.0f - g_AuthAnim) * (std::min)(1.0f, dt * 12.0f);
+    if (g_AuthAnim > 0.995f) g_AuthAnim = 1.0f;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImVec2 center = vp->GetCenter();
+
+    float baseW = vp->Size.x * 0.54f;
+    if (baseW < 560.0f) baseW = 560.0f;
+    if (baseW > 780.0f) baseW = 780.0f;
+    float w = baseW * (0.94f + 0.06f * g_AuthAnim);
+    float h = w * (590.0f / 1146.0f);
+
+    ImVec2 winPos(center.x - w * 0.5f, center.y - h * 0.5f);
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar
+                           | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
+
+    ImGui::PushID(g_AuthSessionId + 20000);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_AuthAnim);
+    if (ImGui::Begin("##VanfestaAuth", nullptr, flags))
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p0 = winPos;
+        ImVec2 p1(p0.x + w, p0.y + h);
+        int a255 = static_cast<int>(255.0f * g_AuthAnim);
+
+        if (g_AuthBgTexture)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)g_AuthBgTexture, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+        }
+        else
+        {
+            dl->AddRectFilled(p0, p1, IM_COL32(14, 22, 27, static_cast<int>(240 * g_AuthAnim)), 12.0f);
+            dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(160 * g_AuthAnim)), 12.0f, 0, 1.5f);
+        }
+
+        // กรอบขวาของ auth_bg.png (X=540..1090, Y=57..539 จาก 1146x590)
+        ImVec2 rightPos(p0.x + w * (574.0f / 1146.0f), p0.y + h * (86.0f / 590.0f));
+        ImVec2 rightSize(w * (484.0f / 1146.0f), h * (420.0f / 590.0f));
+        ImGui::SetCursorScreenPos(rightPos);
+        ImGui::BeginChild("##AuthForm", rightSize, false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+
+        bool isLogin = (authCopy.mode != 0);
+        ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), isLogin ? "เข้าสู่ระบบ | VANFESTA LEGACY" : "สมัครสมาชิกใหม่ | VANFESTA LEGACY");
+        ImGui::Text("ตัวละคร: %s", authCopy.username.c_str());
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        const char* showErr = (g_AuthLocalErr[0] != '\0') ? g_AuthLocalErr : authCopy.errMsg.c_str();
+        if (showErr[0] != '\0')
+        {
+            ImGui::PushTextWrapPos(rightSize.x - 8.0f);
+            ImGui::TextColored(ImVec4(0.937f, 0.267f, 0.267f, 1.0f), "%s", showErr);
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+        }
+
+        if (isLogin)
+        {
+            ImGui::TextDisabled("กรุณากรอกรหัสผ่านเพื่อเข้าสู่เมือง:");
+            ImGui::SetNextItemWidth(rightSize.x - 8.0f);
+            bool submitEnter = ImGui::InputTextWithHint("##loginpass", "กรอกรหัสผ่าน...", g_AuthPassBuf, sizeof(g_AuthPassBuf),
+                ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.063f, 0.725f, 0.506f, 0.92f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
+            bool clickedLogin = ImGui::Button("เข้าสู่ระบบ", ImVec2(rightSize.x - 8.0f, 34.0f));
+            ImGui::PopStyleColor(2);
+
+            if (submitEnter || clickedLogin)
+            {
+                g_AuthLocalErr[0] = '\0';
+                SendAuthLogin(g_AuthPassBuf);
+            }
+        }
+        else
+        {
+            ImGui::TextDisabled("ตั้งรหัสผ่านใหม่ (4 - 32 ตัวอักษร):");
+            ImGui::SetNextItemWidth(rightSize.x - 8.0f);
+            ImGui::InputTextWithHint("##regpass1", "กรอกรหัสผ่านใหม่...", g_AuthPassBuf, sizeof(g_AuthPassBuf), ImGuiInputTextFlags_Password);
+
+            ImGui::TextDisabled("ยืนยันรหัสผ่านอีกครั้ง:");
+            ImGui::SetNextItemWidth(rightSize.x - 8.0f);
+            ImGui::InputTextWithHint("##regpass2", "ยืนยันรหัสผ่าน...", g_AuthPass2Buf, sizeof(g_AuthPass2Buf), ImGuiInputTextFlags_Password);
+
+            ImGui::Spacing();
+            ImGui::TextDisabled("เลือกเพศตัวละคร:");
+            float halfW = (rightSize.x - 16.0f) * 0.5f;
+            ImGui::PushStyleColor(ImGuiCol_Button, (g_AuthGender == 1) ? ImVec4(0.055f, 0.647f, 0.914f, 0.85f) : ImVec4(0.118f, 0.176f, 0.216f, 1.0f));
+            if (ImGui::Button("เพศชาย", ImVec2(halfW, 28.0f))) g_AuthGender = 1;
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button, (g_AuthGender == 2) ? ImVec4(0.925f, 0.282f, 0.600f, 0.85f) : ImVec4(0.118f, 0.176f, 0.216f, 1.0f));
+            if (ImGui::Button("เพศหญิง", ImVec2(halfW, 28.0f))) g_AuthGender = 2;
+            ImGui::PopStyleColor();
+
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.063f, 0.725f, 0.506f, 0.92f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
+            if (ImGui::Button("สมัครสมาชิก", ImVec2(rightSize.x - 8.0f, 34.0f)))
+            {
+                size_t len1 = strlen(g_AuthPassBuf);
+                if (len1 < 4 || len1 > 32)
+                {
+                    snprintf(g_AuthLocalErr, sizeof(g_AuthLocalErr), "รหัสผ่านต้องมีความยาว 4 - 32 ตัวอักษร");
+                }
+                else if (strcmp(g_AuthPassBuf, g_AuthPass2Buf) != 0)
+                {
+                    snprintf(g_AuthLocalErr, sizeof(g_AuthLocalErr), "รหัสผ่านทั้งสองช่องไม่ตรงกัน");
+                }
+                else
+                {
+                    g_AuthLocalErr[0] = '\0';
+                    SendAuthRegister(static_cast<uint8_t>(g_AuthGender), g_AuthPassBuf);
+                }
+            }
+            ImGui::PopStyleColor(2);
+        }
+
+        ImGui::SetCursorPosY(rightSize.y - 30.0f);
+        if (ImGui::Button("ออกเกม", ImVec2(rightSize.x - 8.0f, 26.0f)))
+        {
+            SendAuthQuit();
+        }
+
+        ImGui::EndChild();
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopID();
+}
+
 // -------------------------------------------------------------------------
 // RakHook Setup
 // -------------------------------------------------------------------------
@@ -1223,6 +1579,40 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_AUTH_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, subId = 0;
+            bs.Read(dummyPid);
+            bs.Read(subId);
+
+            auto readStr8 = [&bs]() -> std::string {
+                uint8_t len = 0;
+                if (!bs.Read(len) || len == 0) return "";
+                std::string out(len, '\0');
+                bs.Read(&out[0], len);
+                return out;
+            };
+
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            if (subId == AUTH_S2C_OPEN)
+            {
+                bs.Read(g_Auth.mode);
+                g_Auth.username = readStr8();
+                g_Auth.errMsg = readStr8();
+                g_AuthLocalErr[0] = '\0';
+                g_AuthOpen = true;
+            }
+            else if (subId == AUTH_S2C_CLOSE)
+            {
+                g_AuthOpen = false;
+                g_AuthPassBuf[0] = '\0';
+                g_AuthPass2Buf[0] = '\0';
+                g_AuthLocalErr[0] = '\0';
+            }
+            return false;
+        }
+
         return true;
     };
 
@@ -1234,8 +1624,8 @@ static void InitRakHookIfReady()
 // -------------------------------------------------------------------------
 static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-    // ล็อกเปิด-ปิดกระเป๋าเฉพาะปุ่ม F2 และร้านค้าเฉพาะปุ่ม N ใน ASI เท่านั้น (ไม่สนตอนพิมพ์แชท/Dialog)
-    if (msg == WM_KEYDOWN && !(lParam & 0x40000000) && !IsSampTyping())
+    // ล็อกเปิด-ปิดกระเป๋าเฉพาะปุ่ม F2 และร้านค้าเฉพาะปุ่ม N ใน ASI เท่านั้น (ไม่สนตอนพิมพ์แชท/Dialog/หน้า Login)
+    if (msg == WM_KEYDOWN && !(lParam & 0x40000000) && !g_AuthOpen && !IsSampTyping())
     {
         if (wParam == VK_F2)
         {
@@ -1273,7 +1663,7 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
     if (IsAnyUiOpen())
     {
-        if (msg == WM_KEYDOWN && wParam == VK_ESCAPE)
+        if (msg == WM_KEYDOWN && wParam == VK_ESCAPE && !g_AuthOpen)
         {
             if (g_ShopOpen) { g_ShopOpen = false; SendShopClose(); }
             if (g_InvOpen)  { g_InvOpen = false; SendInvPacket(INV_C2S_CLOSE); }
@@ -1435,6 +1825,26 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
             }
         }
 
+        if (g_AuthOpen != g_PrevAuthOpen)
+        {
+            g_PrevAuthOpen = g_AuthOpen;
+            if (g_AuthOpen)
+            {
+                g_AuthSessionId++;
+                g_AuthAnim = 0.0f;
+                g_AuthGender = 1;
+            }
+            else if (!g_InvOpen && !g_ShopOpen)
+            {
+                g_NeedEmptyFrame = true;
+                SetCursor(nullptr);
+                if (GetCapture() == g_hWnd) ReleaseCapture();
+                io.ClearInputKeys();
+                io.AddMouseButtonEvent(0, false);
+                io.AddMouseButtonEvent(1, false);
+            }
+        }
+
         io.MouseDrawCursor = IsAnyUiOpen();
 
         if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f)
@@ -1447,6 +1857,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
             RenderSpeedometerUI();
             RenderInventoryUI();
             RenderShopUI();
+            RenderAuthUI();
 
             ImGui::EndFrame();
             ImGui::Render();
