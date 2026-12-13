@@ -775,27 +775,31 @@ static void RenderHudUI()
     float sx = vp->Size.x / 640.0f;
     float sy = vp->Size.y / 480.0f;
 
-    // พิกัดและสัดส่วนเดียวกับ hud.inc (640x480 virtual, HUD_SCALE=0.80)
-    const float sc      = 0.80f;
-    const float baseX   = 0.0f;
-    const float bottomY = 446.0f;
+    // ย่อขนาดรวมเล็กลง + ชิดซ้ายล่างสุดตาม hud_frame.png (1205x329)
+    const float sc      = 0.68f;
     const float frameW  = 157.0f * sc * sx;
     const float frameH  = 43.0f  * sc * sy;
-    const float frameX  = baseX * sx;
-    const float frameY  = (bottomY - (43.0f * sc)) * sy;
+    const float frameX  = 2.0f * sx;
+    const float frameY  = vp->Size.y - frameH - (2.0f * sy);
 
-    const float barX    = (baseX + (43.0f * sc)) * sx;
-    const float barMaxW = 106.0f * sc * sx;
-    const float hpY     = frameY + (17.0f * sc * sy);
-    const float hpH     = 6.3f * sc * sy;
-    const float armY    = frameY + (28.0f * sc * sy);
-    const float armH    = 3.8f * sc * sy;
+    // พิกัดช่องโปร่งใสจริงของ hud_frame.png (1205x329):
+    // HP:    x=348..1107, y=132..181
+    // Armor: x=347..1049, y=215..237
+    const float hpX     = frameX + frameW * (346.0f / 1205.0f);
+    const float hpW     = frameW * (763.0f / 1205.0f);
+    const float hpY     = frameY + frameH * (130.0f / 329.0f);
+    const float hpH     = frameH * (54.0f  / 329.0f);
+
+    const float armX    = frameX + frameW * (345.0f / 1205.0f);
+    const float armW    = frameW * (706.0f / 1205.0f);
+    const float armY    = frameY + frameH * (213.0f / 329.0f);
+    const float armH    = frameH * (26.0f  / 329.0f);
 
     const float iconW   = 29.5f * sc * sx;
     const float iconH   = 32.0f * sc * sy;
     const float iconY   = frameY + (11.0f * sc * sy);
-    const float foodX   = (baseX + (155.0f * sc)) * sx;
-    const float waterX  = (baseX + (175.0f * sc)) * sx;
+    const float foodX   = frameX + (153.0f * sc * sx);
+    const float waterX  = frameX + (173.0f * sc * sx);
 
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     int a255 = static_cast<int>(255.0f * g_HudAlpha);
@@ -803,19 +807,19 @@ static void RenderHudUI()
     ImU32 hpCol  = IM_COL32(255, 255, 0, a255);
     ImU32 armCol = IM_COL32(240, 248, 255, a255);
 
-    // 1. พื้นหลังรางหลอดเลือด / เกราะ + ตัวหลอดสี
-    dl->AddRectFilled(ImVec2(barX, hpY), ImVec2(barX + barMaxW, hpY + hpH), bgCol);
+    // 1. พื้นหลังรางหลอดเลือด / เกราะ + ตัวหลอดสี (ตรงช่อง hud_frame.png พอดี)
+    dl->AddRectFilled(ImVec2(hpX, hpY), ImVec2(hpX + hpW, hpY + hpH), bgCol);
     float hpFrac = clamp01(g_HudSmoothHp / 100.0f);
     if (hpFrac > 0.005f)
     {
-        dl->AddRectFilled(ImVec2(barX, hpY), ImVec2(barX + barMaxW * hpFrac, hpY + hpH), hpCol);
+        dl->AddRectFilled(ImVec2(hpX, hpY), ImVec2(hpX + hpW * hpFrac, hpY + hpH), hpCol);
     }
 
-    dl->AddRectFilled(ImVec2(barX, armY), ImVec2(barX + barMaxW, armY + armH), bgCol);
+    dl->AddRectFilled(ImVec2(armX, armY), ImVec2(armX + armW, armY + armH), bgCol);
     float armFrac = clamp01(g_HudSmoothArm / 100.0f);
     if (armFrac > 0.005f)
     {
-        dl->AddRectFilled(ImVec2(barX, armY), ImVec2(barX + barMaxW * armFrac, armY + armH), armCol);
+        dl->AddRectFilled(ImVec2(armX, armY), ImVec2(armX + armW * armFrac, armY + armH), armCol);
     }
 
     // 2. กรอบหลัก STATS:hud_frame วาดทับบนหลอด
