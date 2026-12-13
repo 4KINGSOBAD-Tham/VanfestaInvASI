@@ -353,8 +353,10 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
         if (ImGui::MenuItem("ทิ้ง 1 ชิ้น"))
         {
             LogMsg("[UI] CtxMenu DROP slot=%d", slotIdx);
-            SendInvPacket(INV_C2S_DROP_SLOT, slotIdx);
+            g_InvOpen = false;
             ImGui::CloseCurrentPopup();
+            SendInvPacket(INV_C2S_DROP_SLOT, slotIdx);
+            SendInvPacket(INV_C2S_CLOSE);
         }
         ImGui::EndPopup();
     }
@@ -568,7 +570,9 @@ static void RenderInventoryUI()
             if (ImGui::Button("ทิ้ง 1 ชิ้น", ImVec2(76.0f, 26.0f)))
             {
                 LogMsg("[UI] BarBtn DROP slot=%d", g_SelSlot);
+                g_InvOpen = false;
                 SendInvPacket(INV_C2S_DROP_SLOT, g_SelSlot);
+                SendInvPacket(INV_C2S_CLOSE);
             }
         }
     }
@@ -861,7 +865,7 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 {
     if (g_InvOpen)
     {
-        if (msg == WM_KEYDOWN && wParam == VK_ESCAPE)
+        if (msg == WM_KEYDOWN && (wParam == VK_ESCAPE || (wParam == 'Y' && g_ImGuiReady && !ImGui::GetIO().WantTextInput)))
         {
             g_InvOpen = false;
             SendInvPacket(INV_C2S_CLOSE);
