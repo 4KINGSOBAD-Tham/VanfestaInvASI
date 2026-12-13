@@ -1698,6 +1698,20 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
     if (g_ImGuiReady)
     {
+        // ถ้า samp.dll / cef.asi / เกม แอบเปลี่ยน GWLP_WNDPROC ทับหลังเริ่มเกมหรือหลัง Alt+Tab ให้ดึงกลับมาต่อ chain ทันที
+        WNDPROC curProc = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC));
+        if (curProc && curProc != HookedWndProc)
+        {
+            g_OrigWndProc = curProc;
+            SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(HookedWndProc));
+            LogMsg("[WNDPROC] Re-hooked GWLP_WNDPROC (prev=%p)", (void*)curProc);
+        }
+
+        if (IsAnyUiOpen() && GetForegroundWindow() == g_hWnd)
+        {
+            ClipCursor(nullptr);
+        }
+
         ImGuiIO& io = ImGui::GetIO();
 
         // รีเซ็ตสถานะ Popup / Selection / Mouse Capture ทุกครั้งที่เปิด-ปิดกระเป๋า
@@ -1772,7 +1786,8 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
         io.MouseDrawCursor = IsAnyUiOpen();
 
-        if (device->TestCooperativeLevel() == D3D_OK)
+        HRESULT coop = device->TestCooperativeLevel();
+        if (coop == D3D_OK)
         {
             if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f)
             {
@@ -1807,8 +1822,10 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
 
 static HRESULT APIENTRY HookedReset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* pPresentationParameters)
 {
+    LogMsg("[D3D9] HookedReset called (g_ImGuiReady=%d)", (int)g_ImGuiReady);
     if (g_ImGuiReady) ImGui_ImplDX9_InvalidateDeviceObjects();
     HRESULT hr = g_OrigReset(device, pPresentationParameters);
+    LogMsg("[D3D9] OrigReset hr=0x%08X", (unsigned int)hr);
     if (SUCCEEDED(hr) && g_ImGuiReady)
     {
         ImGui_ImplDX9_CreateDeviceObjects();
