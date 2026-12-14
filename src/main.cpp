@@ -2598,18 +2598,12 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 SendGarageClose();
                 return TRUE;
             }
-            else if (g_ServerAck && g_Prompt.active)
-            {
-                if (g_Prompt.hint.find("การาจ") != std::string::npos || g_Prompt.hint.find("รถ") != std::string::npos)
-                    SendGarageReqOpen();
-                else
-                    SendShopReqOpen();
-                return TRUE;
-            }
             else if (g_ServerAck)
             {
+                LogMsg("[INPUT] N pressed (prompt=%d) -> SendShopReqOpen + SendGarageReqOpen", (int)g_Prompt.active);
                 SendShopReqOpen();
                 SendGarageReqOpen();
+                if (g_Prompt.active) return TRUE;
             }
         }
 
