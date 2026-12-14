@@ -759,12 +759,29 @@ static void RenderHudUI()
         return;
     }
 
+    // อ่านเลือดและเกราะแบบเรียลไทม์จาก CPed ของ GTA:SA US 1.0 ทันที (ไม่ต้องรอเซิร์ฟเวอร์ echo กลับ)
+    float targetHp  = static_cast<float>(hudCopy.hp);
+    float targetArm = static_cast<float>(hudCopy.armour);
+    uintptr_t localPed = *reinterpret_cast<uintptr_t*>(0xB6F5F0);
+    if (localPed >= 0x10000)
+    {
+        float rawHp  = *reinterpret_cast<float*>(localPed + 0x540);
+        float rawArm = *reinterpret_cast<float*>(localPed + 0x548);
+        if (rawHp  >= 0.0f && rawHp  <= 200.0f) targetHp  = (rawHp  > 100.0f) ? 100.0f : rawHp;
+        if (rawArm >= 0.0f && rawArm <= 200.0f) targetArm = (rawArm > 100.0f) ? 100.0f : rawArm;
+    }
+
     auto clamp01 = [](float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); };
-    float k = (std::min)(1.0f, dt * 12.0f);
-    g_HudSmoothHp    += (static_cast<float>(hudCopy.hp)     - g_HudSmoothHp)    * k;
-    g_HudSmoothArm   += (static_cast<float>(hudCopy.armour) - g_HudSmoothArm)   * k;
-    g_HudSmoothFood  += (static_cast<float>(hudCopy.food)   - g_HudSmoothFood)  * k;
-    g_HudSmoothWater += (static_cast<float>(hudCopy.water)  - g_HudSmoothWater) * k;
+    float k = (std::min)(1.0f, dt * 16.0f);
+    auto stepSmooth = [&](float& cur, float tgt)
+    {
+        cur += (tgt - cur) * k;
+        if (fabsf(tgt - cur) < 0.25f) cur = tgt;
+    };
+    stepSmooth(g_HudSmoothHp,    targetHp);
+    stepSmooth(g_HudSmoothArm,   targetArm);
+    stepSmooth(g_HudSmoothFood,  static_cast<float>(hudCopy.food));
+    stepSmooth(g_HudSmoothWater, static_cast<float>(hudCopy.water));
 
     ImGuiViewport* vp = ImGui::GetMainViewport();
     float s = vp->Size.y / 720.0f;
@@ -846,8 +863,8 @@ static void RenderHudUI()
 
     ImU32 foodCol  = IM_COL32(255, 165, 20, static_cast<int>(205.0f * g_HudAlpha));
     ImU32 waterCol = IM_COL32(20, 185, 255, static_cast<int>(205.0f * g_HudAlpha));
-    drawSlotTriangle(857.0f, 104.0f, 175.0f, 45.0f, g_HudSmoothFood,  foodCol,  true);
-    drawSlotTriangle(932.0f,  99.0f, 172.0f, 38.0f, g_HudSmoothWater, waterCol, false);
+    drawSlotTriangle(857.0f, 105.0f, 174.0f, 44.0f, g_HudSmoothFood,  foodCol,  true);
+    drawSlotTriangle(932.0f,  99.0f, 171.0f, 37.0f, g_HudSmoothWater, waterCol, false);
 }
 
 static void RenderSpeedometerUI()
@@ -1539,8 +1556,6 @@ static void InitRakHookIfReady()
                 bs.Read(g_Hud.armour);
                 bs.Read(g_Hud.food);
                 bs.Read(g_Hud.water);
-                LogMsg("[HUD] sync hp=%u arm=%u food=%u water=%u",
-                    (unsigned)g_Hud.hp, (unsigned)g_Hud.armour, (unsigned)g_Hud.food, (unsigned)g_Hud.water);
             }
             return false;
         }
