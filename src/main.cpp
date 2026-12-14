@@ -2303,6 +2303,11 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 SendShopClose();
                 return TRUE;
             }
+            else if (g_ServerAck && g_Prompt.active)
+            {
+                SendShopReqOpen();
+                return TRUE;
+            }
             else if (g_ServerAck)
             {
                 SendShopReqOpen();
@@ -2315,6 +2320,11 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             {
                 g_AtmOpen = false;
                 SendAtmClose();
+                return TRUE;
+            }
+            else if (g_ServerAck && g_Prompt.active)
+            {
+                SendAtmReqOpen();
                 return TRUE;
             }
             else if (g_ServerAck)
@@ -2535,9 +2545,12 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 g_NeedEmptyFrame = true;
                 SetCursor(nullptr);
                 if (GetCapture() == g_hWnd) ReleaseCapture();
+                if (GetForegroundWindow() == g_hWnd && GetFocus() != g_hWnd) SetFocus(g_hWnd);
                 io.ClearInputKeys();
                 io.AddMouseButtonEvent(0, false);
                 io.AddMouseButtonEvent(1, false);
+                io.WantCaptureKeyboard = false;
+                io.WantCaptureMouse = false;
                 LogMsg("[STATE] Shop CLOSED (session=%d)", g_ShopSessionId);
             }
         }
@@ -2579,9 +2592,12 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 g_NeedEmptyFrame = true;
                 SetCursor(nullptr);
                 if (GetCapture() == g_hWnd) ReleaseCapture();
+                if (GetForegroundWindow() == g_hWnd && GetFocus() != g_hWnd) SetFocus(g_hWnd);
                 io.ClearInputKeys();
                 io.AddMouseButtonEvent(0, false);
                 io.AddMouseButtonEvent(1, false);
+                io.WantCaptureKeyboard = false;
+                io.WantCaptureMouse = false;
                 LogMsg("[STATE] Atm CLOSED (session=%d)", g_AtmSessionId);
             }
         }
