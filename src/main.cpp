@@ -2589,7 +2589,19 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
         io.MouseDrawCursor = IsAnyUiOpen();
 
         HRESULT coop = device->TestCooperativeLevel();
+        bool isMainBackBuffer = false;
         if (coop == D3D_OK && !g_RenderedThisFrame)
+        {
+            IDirect3DSurface9* rt = nullptr;
+            IDirect3DSurface9* bb = nullptr;
+            if (SUCCEEDED(device->GetRenderTarget(0, &rt)) && SUCCEEDED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)))
+            {
+                isMainBackBuffer = (rt == bb);
+            }
+            if (rt) rt->Release();
+            if (bb) bb->Release();
+        }
+        if (isMainBackBuffer)
         {
             g_RenderedThisFrame = true;
             if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f || g_Hud.active || g_HudAlpha > 0.01f || g_Prompt.active || g_PromptAlpha > 0.01f)
