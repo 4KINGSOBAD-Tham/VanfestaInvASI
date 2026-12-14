@@ -1993,13 +1993,15 @@ static void RenderGarageUI()
     if (g_GarageAnim > 0.995f) g_GarageAnim = 1.0f;
 
     ImGuiViewport* vp = ImGui::GetMainViewport();
-    float h = vp->Size.y * 0.78f;
-    if (h < 460.0f) h = 460.0f;
-    if (h > 700.0f) h = 700.0f;
-    float w = h * (540.0f / 780.0f);
+    ImVec2 center = vp->GetCenter();
 
-    // วางแผงไว้ฝั่งซ้ายของจอ เพื่อให้ฝั่งขวา/กลางเห็นรถ 3D ในเกมชัดเต็มตา
-    ImVec2 winPos(28.0f, (vp->Size.y - h) * 0.5f);
+    float baseW = vp->Size.x * 0.56f;
+    if (baseW < 620.0f) baseW = 620.0f;
+    if (baseW > 840.0f) baseW = 840.0f;
+    float w = baseW * (0.94f + 0.06f * g_GarageAnim);
+    float h = w * (640.0f / 1100.0f);
+
+    ImVec2 winPos(center.x - w * 0.5f, center.y - h * 0.5f);
     ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
 
@@ -2021,32 +2023,32 @@ static void RenderGarageUI()
         }
         else
         {
-            dl->AddRectFilled(p0, p1, IM_COL32(10, 18, 24, static_cast<int>(236 * g_GarageAnim)), 16.0f);
+            dl->AddRectFilled(p0, p1, IM_COL32(10, 18, 24, static_cast<int>(240 * g_GarageAnim)), 16.0f);
             dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(190 * g_GarageAnim)), 16.0f, 0, 2.0f);
         }
 
-        // Header text (พ้นวงกลมโลโก้ฝั่งซ้ายจาก garage_bg.png 540x780)
-        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (124.0f / 540.0f), p0.y + h * (42.0f / 780.0f)));
+        // Header text (พ้นโลโก้ซ้ายจาก garage_bg.png 1100x640)
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (146.0f / 1100.0f), p0.y + h * (46.0f / 640.0f)));
         ImGui::BeginGroup();
-        ImGui::SetWindowFontScale(1.15f);
+        ImGui::SetWindowFontScale(1.22f);
         ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "VANFESTA GARAGE");
         ImGui::SetWindowFontScale(1.0f);
-        ImGui::TextDisabled("%s", grCopy.garageName.c_str());
+        ImGui::TextDisabled("%s  |  เลือกรถของคุณเพื่อเบิกใช้งาน", grCopy.garageName.c_str());
         ImGui::EndGroup();
 
-        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (466.0f / 540.0f), p0.y + h * (44.0f / 780.0f)));
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (1014.0f / 1100.0f), p0.y + h * (52.0f / 640.0f)));
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.118f, 0.176f, 0.216f, 0.85f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.75f, 0.20f, 0.22f, 0.92f));
-        if (ImGui::Button("X", ImVec2(w * (36.0f / 540.0f), h * (36.0f / 780.0f))))
+        if (ImGui::Button("X", ImVec2(w * (40.0f / 1100.0f), h * (40.0f / 640.0f))))
         {
             g_GarageOpen = false;
             SendGarageClose();
         }
         ImGui::PopStyleColor(2);
 
-        // Vehicle List
-        ImVec2 listPos(p0.x + w * (34.0f / 540.0f), p0.y + h * (142.0f / 780.0f));
-        ImVec2 listSz(w * (472.0f / 540.0f), h * (410.0f / 780.0f));
+        // Left Panel: Vehicle List (32..552, 142..604)
+        ImVec2 listPos(p0.x + w * (46.0f / 1100.0f), p0.y + h * (158.0f / 640.0f));
+        ImVec2 listSz(w * (492.0f / 1100.0f), h * (432.0f / 640.0f));
         ImGui::SetCursorScreenPos(listPos);
         ImGui::BeginChild("##GarageList", listSz, false, ImGuiWindowFlags_NoBackground);
         if (grCopy.vehicles.empty())
@@ -2061,11 +2063,10 @@ static void RenderGarageUI()
                 bool sel = (g_GarageSelIdx == i);
                 ImGui::PushID(i);
                 ImVec2 c0 = ImGui::GetCursorScreenPos();
-                ImVec2 c1(c0.x + listSz.x - 10.0f, c0.y + 54.0f);
-                if (ImGui::InvisibleButton("##vrow", ImVec2(listSz.x - 10.0f, 54.0f)))
+                ImVec2 c1(c0.x + listSz.x - 10.0f, c0.y + 56.0f);
+                if (ImGui::InvisibleButton("##vrow", ImVec2(listSz.x - 10.0f, 56.0f)))
                 {
                     g_GarageSelIdx = i;
-                    SendGaragePreview(v.vehDbId);
                 }
                 ImDrawList* ldl = ImGui::GetWindowDrawList();
                 ldl->AddRectFilled(c0, c1, sel ? IM_COL32(20, 62, 52, 225) : IM_COL32(16, 28, 36, 200), 8.0f);
@@ -2073,35 +2074,97 @@ static void RenderGarageUI()
 
                 ldl->AddText(ImVec2(c0.x + 12.0f, c0.y + 8.0f), IM_COL32(240, 253, 244, 255), GetGarageVehName(v.model));
                 char sub[64];
-                snprintf(sub, sizeof(sub), "ทะเบียน: %s | น้ำมัน: %d%%", v.plate.c_str(), v.fuel);
-                ldl->AddText(ImVec2(c0.x + 12.0f, c0.y + 28.0f), IM_COL32(148, 163, 184, 255), sub);
+                snprintf(sub, sizeof(sub), "ทะเบียน: %s  |  น้ำมัน: %d%%", v.plate.c_str(), v.fuel);
+                ldl->AddText(ImVec2(c0.x + 12.0f, c0.y + 30.0f), IM_COL32(148, 163, 184, 255), sub);
 
                 const char* stStr = v.stored ? "อยู่ในโรงรถ" : "เบิกออกแล้ว";
                 ImU32 stCol = v.stored ? IM_COL32(52, 211, 153, 255) : IM_COL32(250, 204, 21, 255);
                 ImVec2 stSz = ImGui::CalcTextSize(stStr);
-                ldl->AddText(ImVec2(c1.x - stSz.x - 12.0f, c0.y + 18.0f), stCol, stStr);
+                ldl->AddText(ImVec2(c1.x - stSz.x - 12.0f, c0.y + 19.0f), stCol, stStr);
 
                 ImGui::PopID();
             }
         }
         ImGui::EndChild();
 
-        // Footer Details & Withdraw Button
-        ImVec2 footPos(p0.x + w * (36.0f / 540.0f), p0.y + h * (584.0f / 780.0f));
-        ImVec2 footSz(w * (468.0f / 540.0f), h * (162.0f / 780.0f));
-        ImGui::SetCursorScreenPos(footPos);
-        ImGui::BeginChild("##GarageFoot", footSz, false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        // Right Panel: Vehicle Image Showcase + Stats + Withdraw (592..1046, 164..584)
+        ImVec2 rightPos(p0.x + w * (592.0f / 1100.0f), p0.y + h * (164.0f / 640.0f));
+        ImVec2 rightSz(w * (454.0f / 1100.0f), h * (420.0f / 640.0f));
+        ImGui::SetCursorScreenPos(rightPos);
+        ImGui::BeginChild("##GarageRight", rightSz, false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
         if (g_GarageSelIdx >= 0 && g_GarageSelIdx < static_cast<int>(grCopy.vehicles.size()))
         {
             const auto& v = grCopy.vehicles[g_GarageSelIdx];
-            ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "%s  (%s)", GetGarageVehName(v.model), v.plate.c_str());
-            ImGui::Text("สภาพรถ: %d%%   |   น้ำมัน: %d%%", v.hpPct, v.fuel);
+            float boxH = h * (210.0f / 640.0f);
+            ImVec2 s0 = ImGui::GetCursorScreenPos();
+            ImVec2 s1(s0.x + rightSz.x, s0.y + boxH);
+            ImDrawList* rdl = ImGui::GetWindowDrawList();
+
+            std::string vehImgKey = "vehicles\\" + std::to_string(v.model) + ".png";
+            IDirect3DTexture9* vehTex = GetOrLoadIcon(vehImgKey);
+            if (vehTex)
+            {
+                float pad = 12.0f;
+                rdl->AddImage((ImTextureID)(intptr_t)vehTex,
+                    ImVec2(s0.x + pad, s0.y + pad), ImVec2(s1.x - pad, s1.y - pad),
+                    ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+            }
+            else
+            {
+                // Sleek vector car silhouette fallback when vehicles/<model>.png isn't provided
+                float cx = (s0.x + s1.x) * 0.5f;
+                float cy = (s0.y + s1.y) * 0.5f + 6.0f;
+                float cw = rightSz.x * 0.52f;
+                float ch = boxH * 0.34f;
+                rdl->AddCircleFilled(ImVec2(cx, cy), cw * 0.42f, IM_COL32(16, 185, 129, 28));
+                // Car body
+                rdl->AddRectFilled(ImVec2(cx - cw * 0.5f, cy - ch * 0.25f), ImVec2(cx + cw * 0.5f, cy + ch * 0.45f), IM_COL32(28, 46, 56, 235), 10.0f);
+                rdl->AddRect(ImVec2(cx - cw * 0.5f, cy - ch * 0.25f), ImVec2(cx + cw * 0.5f, cy + ch * 0.45f), IM_COL32(52, 211, 153, 210), 10.0f, 0, 1.8f);
+                // Cabin
+                ImVec2 cab[4] = {
+                    ImVec2(cx - cw * 0.26f, cy - ch * 0.72f),
+                    ImVec2(cx + cw * 0.18f, cy - ch * 0.72f),
+                    ImVec2(cx + cw * 0.34f, cy - ch * 0.24f),
+                    ImVec2(cx - cw * 0.36f, cy - ch * 0.24f)
+                };
+                rdl->AddConvexPolyFilled(cab, 4, IM_COL32(16, 185, 129, 95));
+                // Wheels
+                rdl->AddCircleFilled(ImVec2(cx - cw * 0.30f, cy + ch * 0.48f), ch * 0.34f, IM_COL32(12, 18, 22, 255));
+                rdl->AddCircle(ImVec2(cx - cw * 0.30f, cy + ch * 0.48f), ch * 0.34f, IM_COL32(52, 211, 153, 230), 20, 2.0f);
+                rdl->AddCircleFilled(ImVec2(cx + cw * 0.30f, cy + ch * 0.48f), ch * 0.34f, IM_COL32(12, 18, 22, 255));
+                rdl->AddCircle(ImVec2(cx + cw * 0.30f, cy + ch * 0.48f), ch * 0.34f, IM_COL32(52, 211, 153, 230), 20, 2.0f);
+                // Headlight glow
+                rdl->AddCircleFilled(ImVec2(cx + cw * 0.46f, cy + ch * 0.05f), 4.5f, IM_COL32(250, 204, 21, 240));
+            }
+
+            char badge[32];
+            snprintf(badge, sizeof(badge), "MODEL #%u", v.model);
+            rdl->AddText(ImVec2(s0.x + 12.0f, s0.y + 10.0f), IM_COL32(52, 211, 153, 230), badge);
+
+            ImGui::SetCursorScreenPos(ImVec2(s0.x, s1.y + 14.0f));
+            ImGui::SetWindowFontScale(1.18f);
+            ImGui::TextColored(ImVec4(0.94f, 0.98f, 0.96f, 1.0f), "%s", GetGarageVehName(v.model));
+            ImGui::SetWindowFontScale(1.0f);
+            ImGui::TextColored(ImVec4(0.58f, 0.68f, 0.74f, 1.0f), "ป้ายทะเบียน: %s", v.plate.c_str());
+            ImGui::Spacing();
+
+            // HP & Fuel progress bars
+            ImGui::Text("สภาพรถ: %d%%", v.hpPct);
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
+            ImGui::ProgressBar(v.hpPct / 100.0f, ImVec2(rightSz.x - 4.0f, 10.0f), "");
+            ImGui::PopStyleColor();
+
+            ImGui::Text("น้ำมัน: %d%%", v.fuel);
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.980f, 0.800f, 0.080f, 1.0f));
+            ImGui::ProgressBar(v.fuel / 100.0f, ImVec2(rightSz.x - 4.0f, 10.0f), "");
+            ImGui::PopStyleColor();
+
             ImGui::Spacing();
             if (v.stored)
             {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.063f, 0.725f, 0.506f, 0.96f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
-                if (ImGui::Button("เบิกรถออกจากโรงรถ", ImVec2(footSz.x - 6.0f, 44.0f)))
+                if (ImGui::Button("เบิกรถออกจากโรงรถ", ImVec2(rightSz.x - 4.0f, 44.0f)))
                 {
                     g_GarageOpen = false;
                     SendGarageWithdraw(v.vehDbId);
@@ -2115,7 +2178,7 @@ static void RenderGarageUI()
         }
         else
         {
-            ImGui::TextDisabled("เลือกรถเพื่อดูตัวอย่างรถจริงในเกม");
+            ImGui::TextDisabled("เลือกรถทางซ้ายเพื่อดูรายละเอียด");
         }
         ImGui::EndChild();
     }
