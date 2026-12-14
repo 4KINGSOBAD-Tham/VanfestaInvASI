@@ -38,6 +38,15 @@ static constexpr uint8_t VF_SPEEDO_PACKET_ID = 221;
 static constexpr uint8_t VF_SHOP_PACKET_ID   = 222;
 static constexpr uint8_t VF_AUTH_PACKET_ID   = 223;
 static constexpr uint8_t VF_HUD_PACKET_ID    = 224;
+static constexpr uint8_t VF_ATM_PACKET_ID    = 225;
+
+static constexpr uint8_t ATM_S2C_OPEN     = 1;
+static constexpr uint8_t ATM_S2C_SYNC     = 2;
+static constexpr uint8_t ATM_S2C_CLOSE    = 3;
+static constexpr uint8_t ATM_C2S_DEPOSIT  = 1;
+static constexpr uint8_t ATM_C2S_WITHDRAW = 2;
+static constexpr uint8_t ATM_C2S_TRANSFER = 3;
+static constexpr uint8_t ATM_C2S_CLOSE    = 4;
 
 static constexpr uint8_t AUTH_S2C_OPEN     = 1;
 static constexpr uint8_t AUTH_S2C_CLOSE    = 2;
@@ -144,6 +153,7 @@ static IDirect3DTexture9* g_MainBgTexture = nullptr;
 static IDirect3DTexture9* g_SpeedoBgTexture = nullptr;
 static IDirect3DTexture9* g_ShopBgTexture = nullptr;
 static IDirect3DTexture9* g_AuthBgTexture = nullptr;
+static IDirect3DTexture9* g_AtmBgTexture  = nullptr;
 static IDirect3DTexture9* g_HudBgTexture       = nullptr;
 static IDirect3DTexture9* g_HudFoodIconTex     = nullptr;
 static IDirect3DTexture9* g_HudWaterIconTex    = nullptr;
@@ -189,7 +199,23 @@ static int   g_AuthGender    = 1;
 static int   g_AuthSessionId = 1;
 static float g_AuthAnim      = 0.0f;
 
-static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen; }
+struct AtmState {
+    int32_t     cash     = 0;
+    int32_t     bank     = 0;
+    std::string username = "Player";
+    bool        statusOk = true;
+    std::string statusMsg;
+};
+static bool  g_AtmOpen      = false;
+static bool  g_PrevAtmOpen  = false;
+static AtmState g_Atm{};
+static int   g_AtmTab       = 0; // 0=Deposit, 1=Withdraw, 2=Transfer
+static char  g_AtmAmtBuf[32]    = "";
+static char  g_AtmTargetBuf[16] = "";
+static int   g_AtmSessionId = 1;
+static float g_AtmAnim      = 0.0f;
+
+static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen; }
 
 // Hook Typedefs
 using EndScene_t       = HRESULT(APIENTRY*)(IDirect3DDevice9*);
@@ -292,6 +318,46 @@ static void SendAuthQuit()
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
+static void SendAtmDeposit(int32_t amt)
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_ATM_PACKET_ID);
+    bs.Write(ATM_C2S_DEPOSIT);
+    bs.Write(amt);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendAtmWithdraw(int32_t amt)
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_ATM_PACKET_ID);
+    bs.Write(ATM_C2S_WITHDRAW);
+    bs.Write(amt);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendAtmTransfer(int32_t targetId, int32_t amt)
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_ATM_PACKET_ID);
+    bs.Write(ATM_C2S_TRANSFER);
+    bs.Write(targetId);
+    bs.Write(amt);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendAtmClose()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_ATM_PACKET_ID);
+    bs.Write(ATM_C2S_CLOSE);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
 static bool IsSampTyping()
 {
     uintptr_t sampBase = reinterpret_cast<uintptr_t>(GetModuleHandleA("samp.dll"));
@@ -379,6 +445,10 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     if (!g_AuthBgTexture)
     {
         g_AuthBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\auth_bg.png");
+    }
+    if (!g_AtmBgTexture)
+    {
+        g_AtmBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\atm_bg.png");
     }
     if (!g_HudBgTexture)
     {
@@ -1441,6 +1511,257 @@ static void RenderAuthUI()
     ImGui::PopID();
 }
 
+static void RenderAtmUI()
+{
+    if (!g_AtmOpen) return;
+
+    AtmState atmCopy{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        atmCopy = g_Atm;
+    }
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    g_AtmAnim += (1.0f - g_AtmAnim) * (std::min)(1.0f, dt * 14.0f);
+    if (g_AtmAnim > 0.995f) g_AtmAnim = 1.0f;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImVec2 center = vp->GetCenter();
+
+    float baseW = vp->Size.x * 0.56f;
+    if (baseW < 620.0f) baseW = 620.0f;
+    if (baseW > 820.0f) baseW = 820.0f;
+    float w = baseW * (0.94f + 0.06f * g_AtmAnim);
+    float h = w * (640.0f / 1100.0f);
+
+    ImVec2 winPos(center.x - w * 0.5f, center.y - h * 0.5f);
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar
+                           | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
+
+    ImGui::PushID(g_AtmSessionId + 30000);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_AtmAnim);
+    if (ImGui::Begin("##VanfestaAtm", nullptr, flags))
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p0 = winPos;
+        ImVec2 p1(p0.x + w, p0.y + h);
+        int a255 = static_cast<int>(255.0f * g_AtmAnim);
+
+        if (g_AtmBgTexture)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)g_AtmBgTexture, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+        }
+        else
+        {
+            dl->AddRectFilled(p0, p1, IM_COL32(13, 22, 29, static_cast<int>(242 * g_AtmAnim)), 16.0f);
+            dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(180 * g_AtmAnim)), 16.0f, 0, 1.5f);
+        }
+
+        // 1. Header Text & Close Button (อิงสัดส่วน atm_bg.png 1100x640)
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (168.0f / 1100.0f), p0.y + h * (40.0f / 640.0f)));
+        ImGui::BeginGroup();
+        ImGui::SetWindowFontScale(1.22f);
+        ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "ATM BANKING");
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::TextDisabled("ระบบธนาคารออนไลน์ | VANFESTA LEGACY");
+        ImGui::EndGroup();
+
+        ImVec2 closePos(p0.x + w * (1016.0f / 1100.0f), p0.y + h * (50.0f / 640.0f));
+        ImVec2 closeSz(w * (40.0f / 1100.0f), h * (40.0f / 640.0f));
+        ImGui::SetCursorScreenPos(closePos);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.118f, 0.176f, 0.216f, 0.85f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.75f, 0.20f, 0.22f, 0.92f));
+        if (ImGui::Button("X", closeSz))
+        {
+            g_AtmOpen = false;
+            SendAtmClose();
+        }
+        ImGui::PopStyleColor(2);
+
+        // 2. Left Card (x=46..410, y=146..594)
+        ImVec2 leftPos(p0.x + w * (62.0f / 1100.0f), p0.y + h * (166.0f / 640.0f));
+        ImVec2 leftSize(w * (332.0f / 1100.0f), h * (410.0f / 640.0f));
+        ImGui::SetCursorScreenPos(leftPos);
+        ImGui::BeginChild("##AtmLeft", leftSize, false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        {
+            ImDrawList* ldl = ImGui::GetWindowDrawList();
+            float cw = leftSize.x - 4.0f;
+
+            ImGui::TextColored(ImVec4(0.580f, 0.639f, 0.722f, 1.0f), "ข้อมูลบัญชีผู้ใช้งาน");
+            ImGui::Dummy(ImVec2(0.0f, 2.0f));
+
+            // Badge ชื่อบัญชี
+            ImVec2 b0 = ImGui::GetCursorScreenPos();
+            ImVec2 b1(b0.x + cw, b0.y + 38.0f);
+            ldl->AddRectFilled(b0, b1, IM_COL32(16, 28, 36, static_cast<int>(220 * g_AtmAnim)), 8.0f);
+            ldl->AddRect(b0, b1, IM_COL32(52, 211, 153, static_cast<int>(90 * g_AtmAnim)), 8.0f, 0, 1.0f);
+            ImGui::SetCursorScreenPos(ImVec2(b0.x + 12.0f, b0.y + 10.0f));
+            ImGui::TextColored(ImVec4(0.580f, 0.639f, 0.722f, 1.0f), "บัญชี:");
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.941f, 0.961f, 0.976f, 1.0f), "%s", atmCopy.username.c_str());
+            ImGui::SetCursorScreenPos(ImVec2(b0.x, b1.y + 12.0f));
+
+            // การ์ดเงินสดในตัว
+            ImVec2 c0 = ImGui::GetCursorScreenPos();
+            ImVec2 c1(c0.x + cw, c0.y + 68.0f);
+            ldl->AddRectFilled(c0, c1, IM_COL32(15, 25, 32, static_cast<int>(220 * g_AtmAnim)), 9.0f);
+            ldl->AddRect(c0, c1, IM_COL32(56, 86, 98, static_cast<int>(150 * g_AtmAnim)), 9.0f, 0, 1.0f);
+            ImGui::SetCursorScreenPos(ImVec2(c0.x + 12.0f, c0.y + 10.0f));
+            ImGui::TextColored(ImVec4(0.580f, 0.639f, 0.722f, 1.0f), "เงินสดในตัว");
+            ImGui::SetCursorScreenPos(ImVec2(c0.x + 12.0f, c0.y + 34.0f));
+            ImGui::SetWindowFontScale(1.18f);
+            ImGui::TextColored(ImVec4(0.941f, 0.961f, 0.976f, 1.0f), "$%d", atmCopy.cash);
+            ImGui::SetWindowFontScale(1.0f);
+            ImGui::SetCursorScreenPos(ImVec2(c0.x, c1.y + 12.0f));
+
+            // การ์ดยอดเงินในธนาคาร (ไฮไลต์มรกต)
+            ImVec2 k0 = ImGui::GetCursorScreenPos();
+            ImVec2 k1(k0.x + cw, k0.y + 76.0f);
+            ldl->AddRectFilled(k0, k1, IM_COL32(13, 36, 33, static_cast<int>(225 * g_AtmAnim)), 9.0f);
+            ldl->AddRect(k0, k1, IM_COL32(52, 211, 153, static_cast<int>(170 * g_AtmAnim)), 9.0f, 0, 1.2f);
+            ImGui::SetCursorScreenPos(ImVec2(k0.x + 12.0f, k0.y + 10.0f));
+            ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.72f, 1.0f), "ยอดเงินในธนาคาร");
+            ImGui::SetCursorScreenPos(ImVec2(k0.x + 12.0f, k0.y + 36.0f));
+            ImGui::SetWindowFontScale(1.28f);
+            ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "$%d", atmCopy.bank);
+            ImGui::SetWindowFontScale(1.0f);
+
+            ImGui::SetCursorPosY(leftSize.y - 26.0f);
+            ImGui::TextDisabled("ฝาก / ถอน / โอน ฟรีค่าธรรมเนียม 0%%");
+        }
+        ImGui::EndChild();
+
+        // 3. Right Action Card (x=430..1054, y=146..594)
+        ImVec2 rightPos(p0.x + w * (452.0f / 1100.0f), p0.y + h * (166.0f / 640.0f));
+        ImVec2 rightSize(w * (580.0f / 1100.0f), h * (410.0f / 640.0f));
+        ImGui::SetCursorScreenPos(rightPos);
+        ImGui::BeginChild("##AtmRight", rightSize, false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        {
+            ImDrawList* rdl = ImGui::GetWindowDrawList();
+            float rw = rightSize.x - 6.0f;
+
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 8.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.067f, 0.114f, 0.145f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.204f, 0.827f, 0.600f, 0.40f));
+
+            // 3 แท็บ: ฝากเงิน / ถอนเงิน / โอนเงิน
+            float tabW = (rw - 16.0f) / 3.0f;
+            const char* tabNames[3] = { "ฝากเงิน", "ถอนเงิน", "โอนเงิน" };
+            for (int t = 0; t < 3; ++t)
+            {
+                if (t > 0) ImGui::SameLine();
+                bool active = (g_AtmTab == t);
+                ImGui::PushStyleColor(ImGuiCol_Button, active ? ImVec4(0.063f, 0.725f, 0.506f, 0.95f) : ImVec4(0.118f, 0.176f, 0.216f, 0.90f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? ImVec4(0.204f, 0.827f, 0.600f, 1.0f) : ImVec4(0.18f, 0.26f, 0.32f, 1.0f));
+                if (ImGui::Button(tabNames[t], ImVec2(tabW, 34.0f)))
+                {
+                    g_AtmTab = t;
+                    std::lock_guard<std::mutex> lk(g_InvMutex);
+                    g_Atm.statusMsg.clear();
+                }
+                ImGui::PopStyleColor(2);
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+            if (!atmCopy.statusMsg.empty())
+            {
+                ImVec2 s0 = ImGui::GetCursorScreenPos();
+                ImVec2 s1(s0.x + rw, s0.y + 30.0f);
+                ImU32 sBg  = atmCopy.statusOk ? IM_COL32(16, 62, 48, static_cast<int>(220 * g_AtmAnim)) : IM_COL32(69, 18, 26, static_cast<int>(220 * g_AtmAnim));
+                ImU32 sRim = atmCopy.statusOk ? IM_COL32(52, 211, 153, static_cast<int>(180 * g_AtmAnim)) : IM_COL32(239, 68, 68, static_cast<int>(180 * g_AtmAnim));
+                ImVec4 sTxt = atmCopy.statusOk ? ImVec4(0.45f, 0.95f, 0.75f, 1.0f) : ImVec4(0.988f, 0.647f, 0.647f, 1.0f);
+                rdl->AddRectFilled(s0, s1, sBg, 7.0f);
+                rdl->AddRect(s0, s1, sRim, 7.0f, 0, 1.0f);
+                ImGui::SetCursorScreenPos(ImVec2(s0.x + 12.0f, s0.y + 6.0f));
+                ImGui::TextColored(sTxt, "%s", atmCopy.statusMsg.c_str());
+                ImGui::SetCursorScreenPos(ImVec2(s0.x, s1.y + 8.0f));
+            }
+
+            if (g_AtmTab == 2)
+            {
+                ImGui::TextColored(ImVec4(0.796f, 0.835f, 0.882f, 1.0f), "ไอดีผู้เล่นปลายทาง (Player ID)");
+                ImGui::SetNextItemWidth(rw);
+                ImGui::InputTextWithHint("##atm_target", "กรอก ID ผู้รับ...", g_AtmTargetBuf, sizeof(g_AtmTargetBuf), ImGuiInputTextFlags_CharsDecimal);
+                ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            }
+
+            ImGui::TextColored(ImVec4(0.796f, 0.835f, 0.882f, 1.0f), "จำนวนเงิน ($)");
+            ImGui::SetNextItemWidth(rw);
+            ImGui::InputTextWithHint("##atm_amt", "กรอกจำนวนเงิน...", g_AtmAmtBuf, sizeof(g_AtmAmtBuf), ImGuiInputTextFlags_CharsDecimal);
+
+            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+            float qW = (rw - 24.0f) / 4.0f;
+            const int quickVals[3] = { 1000, 5000, 10000 };
+            const char* quickLabels[3] = { "$1,000", "$5,000", "$10,000" };
+            for (int q = 0; q < 3; ++q)
+            {
+                if (q > 0) ImGui::SameLine();
+                if (ImGui::Button(quickLabels[q], ImVec2(qW, 30.0f)))
+                {
+                    snprintf(g_AtmAmtBuf, sizeof(g_AtmAmtBuf), "%d", quickVals[q]);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("ทั้งหมด", ImVec2(qW, 30.0f)))
+            {
+                int32_t allAmt = (g_AtmTab == 0) ? atmCopy.cash : atmCopy.bank;
+                if (allAmt < 0) allAmt = 0;
+                snprintf(g_AtmAmtBuf, sizeof(g_AtmAmtBuf), "%d", allAmt);
+            }
+
+            ImGui::SetCursorPosY(rightSize.y - 42.0f);
+            const char* confirmLabel = (g_AtmTab == 0) ? "ยืนยันฝากเงิน" : ((g_AtmTab == 1) ? "ยืนยันถอนเงิน" : "ยืนยันโอนเงิน");
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.063f, 0.725f, 0.506f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
+            if (ImGui::Button(confirmLabel, ImVec2(rw, 40.0f)))
+            {
+                int32_t amt = atoi(g_AtmAmtBuf);
+                if (amt <= 0)
+                {
+                    std::lock_guard<std::mutex> lk(g_InvMutex);
+                    g_Atm.statusOk = false;
+                    g_Atm.statusMsg = "กรุณาระบุจำนวนเงินที่มากกว่า 0";
+                }
+                else if (g_AtmTab == 0)
+                {
+                    SendAtmDeposit(amt);
+                }
+                else if (g_AtmTab == 1)
+                {
+                    SendAtmWithdraw(amt);
+                }
+                else
+                {
+                    if (g_AtmTargetBuf[0] == '\0')
+                    {
+                        std::lock_guard<std::mutex> lk(g_InvMutex);
+                        g_Atm.statusOk = false;
+                        g_Atm.statusMsg = "กรุณากรอกไอดีผู้เล่นปลายทาง";
+                    }
+                    else
+                    {
+                        SendAtmTransfer(atoi(g_AtmTargetBuf), amt);
+                    }
+                }
+            }
+            ImGui::PopStyleColor(2);
+
+            ImGui::PopStyleColor(2);
+            ImGui::PopStyleVar(2);
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopID();
+}
+
 // -------------------------------------------------------------------------
 // RakHook Setup
 // -------------------------------------------------------------------------
@@ -1692,6 +2013,48 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_ATM_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, subId = 0;
+            bs.Read(dummyPid);
+            bs.Read(subId);
+
+            auto readStr8 = [&bs]() -> std::string {
+                uint8_t len = 0;
+                if (!bs.Read(len) || len == 0) return "";
+                std::string out(len, '\0');
+                bs.Read(&out[0], len);
+                return out;
+            };
+
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            if (subId == ATM_S2C_OPEN)
+            {
+                bs.Read(g_Atm.cash);
+                bs.Read(g_Atm.bank);
+                g_Atm.username = readStr8();
+                g_Atm.statusMsg.clear();
+                g_Atm.statusOk = true;
+                g_AtmOpen = true;
+            }
+            else if (subId == ATM_S2C_SYNC)
+            {
+                uint8_t ok = 0;
+                bs.Read(g_Atm.cash);
+                bs.Read(g_Atm.bank);
+                bs.Read(ok);
+                g_Atm.statusOk = (ok != 0);
+                g_Atm.statusMsg = readStr8();
+                g_AtmAmtBuf[0] = '\0';
+            }
+            else if (subId == ATM_S2C_CLOSE)
+            {
+                g_AtmOpen = false;
+            }
+            return false;
+        }
+
         return true;
     };
 
@@ -1708,6 +2071,7 @@ static int  g_UiReopenOffFrames  = 0;
 static bool g_SavedInvOpen = false;
 static bool g_SavedShopOpen = false;
 static bool g_SavedAuthOpen = false;
+static bool g_SavedAtmOpen  = false;
 
 static void ScheduleUiReopen(int waitFrames)
 {
@@ -1814,6 +2178,7 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         {
             if (g_ShopOpen) { g_ShopOpen = false; SendShopClose(); }
             if (g_InvOpen)  { g_InvOpen = false; SendInvPacket(INV_C2S_CLOSE); }
+            if (g_AtmOpen)  { g_AtmOpen = false; SendAtmClose(); }
             return TRUE;
         }
 
@@ -1936,12 +2301,14 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 g_SavedInvOpen = g_InvOpen;
                 g_SavedShopOpen = g_ShopOpen;
                 g_SavedAuthOpen = g_AuthOpen;
+                g_SavedAtmOpen = g_AtmOpen;
                 g_InvOpen = false;
                 g_ShopOpen = false;
                 g_AuthOpen = false;
+                g_AtmOpen = false;
                 g_UiReopenOffFrames = 4;
-                LogMsg("[UI] Auto-reopen: temporarily closed UIs (inv=%d shop=%d auth=%d)",
-                    (int)g_SavedInvOpen, (int)g_SavedShopOpen, (int)g_SavedAuthOpen);
+                LogMsg("[UI] Auto-reopen: temporarily closed UIs (inv=%d shop=%d auth=%d atm=%d)",
+                    (int)g_SavedInvOpen, (int)g_SavedShopOpen, (int)g_SavedAuthOpen, (int)g_SavedAtmOpen);
             }
         }
         else if (g_UiReopenOffFrames > 0)
@@ -1952,7 +2319,8 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 if (g_SavedInvOpen) g_InvOpen = true;
                 if (g_SavedShopOpen) g_ShopOpen = true;
                 if (g_SavedAuthOpen) g_AuthOpen = true;
-                g_SavedInvOpen = g_SavedShopOpen = g_SavedAuthOpen = false;
+                if (g_SavedAtmOpen) g_AtmOpen = true;
+                g_SavedInvOpen = g_SavedShopOpen = g_SavedAuthOpen = g_SavedAtmOpen = false;
                 LogMsg("[UI] Auto-reopen: restored UIs");
             }
         }
@@ -2023,7 +2391,29 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 g_AuthAnim = 0.0f;
                 g_AuthGender = 1;
             }
-            else if (!g_InvOpen && !g_ShopOpen)
+            else if (!g_InvOpen && !g_ShopOpen && !g_AtmOpen)
+            {
+                g_NeedEmptyFrame = true;
+                SetCursor(nullptr);
+                if (GetCapture() == g_hWnd) ReleaseCapture();
+                io.ClearInputKeys();
+                io.AddMouseButtonEvent(0, false);
+                io.AddMouseButtonEvent(1, false);
+            }
+        }
+
+        if (g_AtmOpen != g_PrevAtmOpen)
+        {
+            g_PrevAtmOpen = g_AtmOpen;
+            if (g_AtmOpen)
+            {
+                g_AtmSessionId++;
+                g_AtmAnim = 0.0f;
+                g_AtmTab = 0;
+                g_AtmAmtBuf[0] = '\0';
+                g_AtmTargetBuf[0] = '\0';
+            }
+            else if (!g_InvOpen && !g_ShopOpen && !g_AuthOpen)
             {
                 g_NeedEmptyFrame = true;
                 SetCursor(nullptr);
@@ -2068,6 +2458,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 RenderInventoryUI();
                 RenderShopUI();
                 RenderAuthUI();
+                RenderAtmUI();
 
                 ImGui::EndFrame();
                 ImGui::Render();
