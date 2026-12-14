@@ -43,7 +43,15 @@ static constexpr uint8_t VF_PROMPT_PACKET_ID = 226;
 static constexpr uint8_t VF_GARAGE_PACKET_ID = 227;
 static constexpr uint8_t VF_DEALER_PACKET_ID = 228;
 static constexpr uint8_t VF_NOTIFY_PACKET_ID = 229;
-static constexpr uint8_t VF_GACHA_PACKET_ID  = 230;
+static constexpr uint8_t VF_GACHA_PACKET_ID   = 230;
+static constexpr uint8_t VF_FACTION_PACKET_ID = 231;
+
+static constexpr uint8_t FACTION_S2C_OPEN     = 1;
+static constexpr uint8_t FACTION_S2C_SEARCH   = 2;
+static constexpr uint8_t FACTION_S2C_CLOSE    = 3;
+static constexpr uint8_t FACTION_C2S_REQ_OPEN = 1;
+static constexpr uint8_t FACTION_C2S_ACTION   = 2;
+static constexpr uint8_t FACTION_C2S_CLOSE    = 3;
 
 static constexpr uint8_t GACHA_S2C_OPEN      = 1;
 static constexpr uint8_t GACHA_S2C_RESULT    = 2;
@@ -183,6 +191,7 @@ static IDirect3DTexture9* g_AtmBgTexture  = nullptr;
 static IDirect3DTexture9* g_GarageBgTexture = nullptr;
 static IDirect3DTexture9* g_DealerBgTexture = nullptr;
 static IDirect3DTexture9* g_GachaBgTexture  = nullptr;
+static IDirect3DTexture9* g_FactionBgTexture = nullptr;
 static IDirect3DTexture9* g_HudBgTexture       = nullptr;
 static IDirect3DTexture9* g_HudFoodIconTex     = nullptr;
 static IDirect3DTexture9* g_HudWaterIconTex    = nullptr;
@@ -340,7 +349,47 @@ static std::string g_GachaResultMsg;
 static float       g_GachaFxTimer   = -1.0f;
 static std::vector<GachaParticle> g_GachaParticles;
 
-static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen || g_GachaOpen; }
+struct FactNearEntry {
+    int32_t     id     = -1;
+    float       dist   = 0.0f;
+    uint8_t     cuffed = 0;
+    std::string name;
+};
+struct FactMemberEntry {
+    int32_t     id   = -1;
+    uint8_t     rank = 1;
+    std::string name;
+};
+struct FactSearchEntry {
+    uint8_t     slot   = 0;
+    uint16_t    itemId = 0;
+    int32_t     amt    = 0;
+    std::string name;
+};
+struct FactionState {
+    int32_t     factionId  = 0;
+    uint8_t     type       = 0; // 1=Police, 2=Medic, 3=Mech, 4=Council, 5=Gang
+    uint8_t     myRank     = 0;
+    int32_t     color      = -1;
+    int32_t     maxMembers = 15;
+    std::string name;
+    std::vector<FactNearEntry>   nearby;
+    std::vector<FactMemberEntry> members;
+    int32_t     searchTargetId = -1;
+    std::string searchTargetName;
+    std::vector<FactSearchEntry> searchItems;
+};
+static bool         g_FactionOpen      = false;
+static FactionState g_Faction{};
+static int          g_FactionLeftTab   = 0; // 0=Nearby, 1=Members
+static int32_t      g_FactionSelTarget = -1;
+static int          g_FactionSessionId = 1;
+static float        g_FactionAnim      = 0.0f;
+static char         g_FactJailMinBuf[16]  = "5";
+static char         g_FactJailReason[96]  = "";
+static char         g_FactGovBuf[96]      = "";
+
+static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen || g_GachaOpen || g_FactionOpen; }
 
 // Hook Typedefs
 using EndScene_t       = HRESULT(APIENTRY*)(IDirect3DDevice9*);
@@ -593,6 +642,39 @@ static void SendGachaClose()
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
+static void SendFactionReqOpen()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_FACTION_PACKET_ID);
+    bs.Write(FACTION_C2S_REQ_OPEN);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendFactionAction(uint8_t actId, int32_t targetId, int32_t arg1 = 0, const char* text = "")
+{
+    if (!g_RakHookReady) return;
+    uint8_t len = static_cast<uint8_t>((std::min)(strlen(text), size_t(95)));
+    RakNet::BitStream bs;
+    bs.Write(VF_FACTION_PACKET_ID);
+    bs.Write(FACTION_C2S_ACTION);
+    bs.Write(actId);
+    bs.Write(targetId);
+    bs.Write(arg1);
+    bs.Write(len);
+    if (len > 0) bs.Write(text, len);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendFactionClose()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_FACTION_PACKET_ID);
+    bs.Write(FACTION_C2S_CLOSE);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
 static bool IsSampTyping()
 {
     uintptr_t sampBase = reinterpret_cast<uintptr_t>(GetModuleHandleA("samp.dll"));
@@ -696,6 +778,10 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     if (!g_GachaBgTexture)
     {
         g_GachaBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\gacha_bg.png");
+    }
+    if (!g_FactionBgTexture)
+    {
+        g_FactionBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\faction_bg.png");
     }
     if (!g_HudBgTexture)
     {
@@ -2864,6 +2950,251 @@ static void RenderGachaUI()
     ImGui::PopID();
 }
 
+static void RenderFactionUI()
+{
+    if (!g_FactionOpen) return;
+
+    FactionState fcCopy{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        fcCopy = g_Faction;
+    }
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    g_FactionAnim += (1.0f - g_FactionAnim) * (std::min)(1.0f, dt * 13.0f);
+    if (g_FactionAnim > 0.995f) g_FactionAnim = 1.0f;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImVec2 center = vp->GetCenter();
+
+    float baseW = vp->Size.x * 0.58f;
+    if (baseW < 640.0f) baseW = 640.0f;
+    if (baseW > 860.0f) baseW = 860.0f;
+    float w = baseW * (0.94f + 0.06f * g_FactionAnim);
+    float h = w * (640.0f / 1100.0f);
+
+    ImVec2 winPos(center.x - w * 0.5f, center.y - h * 0.5f);
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar
+                           | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
+
+    ImGui::PushID(g_FactionSessionId + 70000);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_FactionAnim);
+    if (ImGui::Begin("##VanfestaFaction", nullptr, flags))
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p0 = winPos;
+        ImVec2 p1(p0.x + w, p0.y + h);
+        int a255 = static_cast<int>(255.0f * g_FactionAnim);
+
+        if (g_FactionBgTexture)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)g_FactionBgTexture, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+        }
+        else
+        {
+            dl->AddRectFilled(p0, p1, IM_COL32(10, 17, 26, static_cast<int>(242 * g_FactionAnim)), 16.0f);
+            dl->AddRect(p0, p1, IM_COL32(56, 189, 248, static_cast<int>(200 * g_FactionAnim)), 16.0f, 0, 2.0f);
+        }
+
+        // Header
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (146.0f / 1100.0f), p0.y + h * (42.0f / 640.0f)));
+        ImGui::BeginGroup();
+        ImGui::SetWindowFontScale(1.22f);
+        ImGui::TextColored(ImVec4(0.22f, 0.74f, 0.97f, 1.0f), "%s", fcCopy.name.c_str());
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::TextDisabled("ยศของคุณ: %d  |  สมาชิกออนไลน์: %d / %d คน  |  กด H เพื่อเปิด/ปิด",
+            fcCopy.myRank, static_cast<int>(fcCopy.members.size()), fcCopy.maxMembers);
+        ImGui::EndGroup();
+
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (1014.0f / 1100.0f), p0.y + h * (50.0f / 640.0f)));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.118f, 0.176f, 0.216f, 0.85f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.75f, 0.20f, 0.22f, 0.92f));
+        if (ImGui::Button("X", ImVec2(w * (40.0f / 1100.0f), h * (40.0f / 640.0f))))
+        {
+            g_FactionOpen = false;
+            SendFactionClose();
+        }
+        ImGui::PopStyleColor(2);
+
+        // Left Panel: Nearby / Members (32..462, 140..604)
+        ImVec2 leftPos(p0.x + w * (46.0f / 1100.0f), p0.y + h * (154.0f / 640.0f));
+        ImVec2 leftSz(w * (402.0f / 1100.0f), h * (436.0f / 640.0f));
+        ImGui::SetCursorScreenPos(leftPos);
+        ImGui::BeginChild("##FactLeft", leftSz, false, ImGuiWindowFlags_NoBackground);
+        float tabW = (leftSz.x - 10.0f) * 0.5f;
+        ImGui::PushStyleColor(ImGuiCol_Button, g_FactionLeftTab == 0 ? ImVec4(0.08f, 0.55f, 0.78f, 1.0f) : ImVec4(0.12f, 0.18f, 0.24f, 1.0f));
+        if (ImGui::Button("คนใกล้ตัว", ImVec2(tabW, 32.0f))) g_FactionLeftTab = 0;
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, g_FactionLeftTab == 1 ? ImVec4(0.08f, 0.55f, 0.78f, 1.0f) : ImVec4(0.12f, 0.18f, 0.24f, 1.0f));
+        if (ImGui::Button("สมาชิกออนไลน์", ImVec2(tabW, 32.0f))) g_FactionLeftTab = 1;
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+
+        if (g_FactionLeftTab == 0)
+        {
+            if (fcCopy.nearby.empty()) ImGui::TextDisabled("ไม่มีผู้เล่นอยู่ใกล้ตัว");
+            for (const auto& n : fcCopy.nearby)
+            {
+                bool sel = (g_FactionSelTarget == n.id);
+                char row[96];
+                snprintf(row, sizeof(row), "[%d] %s (%.1fm)%s", n.id, n.name.c_str(), n.dist, n.cuffed ? " [ล็อก]" : "");
+                ImGui::PushID(n.id + 100);
+                if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.06f, 0.50f, 0.40f, 1.0f));
+                if (ImGui::Button(row, ImVec2(leftSz.x - 6.0f, 34.0f))) g_FactionSelTarget = n.id;
+                if (sel) ImGui::PopStyleColor();
+                ImGui::PopID();
+            }
+        }
+        else
+        {
+            for (const auto& m : fcCopy.members)
+            {
+                bool sel = (g_FactionSelTarget == m.id);
+                char row[96];
+                snprintf(row, sizeof(row), "[%d] %s (ยศ %d)", m.id, m.name.c_str(), m.rank);
+                ImGui::PushID(m.id + 500);
+                if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.06f, 0.50f, 0.40f, 1.0f));
+                if (ImGui::Button(row, ImVec2(leftSz.x - 6.0f, 34.0f))) g_FactionSelTarget = m.id;
+                if (sel) ImGui::PopStyleColor();
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+
+        // Right Panel: Department Actions (480..1068, 140..604)
+        ImVec2 rightPos(p0.x + w * (496.0f / 1100.0f), p0.y + h * (154.0f / 640.0f));
+        ImVec2 rightSz(w * (556.0f / 1100.0f), h * (436.0f / 640.0f));
+        ImGui::SetCursorScreenPos(rightPos);
+        ImGui::BeginChild("##FactRight", rightSz, false, ImGuiWindowFlags_NoBackground);
+        ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f),
+            g_FactionSelTarget >= 0 ? "เป้าหมายที่เลือก: ID %d" : "กรุณาเลือกเป้าหมายทางซ้าย", g_FactionSelTarget);
+        ImGui::Separator();
+
+        float halfW = (rightSz.x - 16.0f) * 0.5f;
+        float thirdW = (rightSz.x - 24.0f) / 3.0f;
+
+        if (fcCopy.type == 1) // Police
+        {
+            if (ImGui::Button("ใส่กุญแจมือ", ImVec2(halfW, 34.0f))) SendFactionAction(1, g_FactionSelTarget);
+            ImGui::SameLine();
+            if (ImGui::Button("ถอดกุญแจมือ", ImVec2(halfW, 34.0f))) SendFactionAction(2, g_FactionSelTarget);
+
+            if (ImGui::Button("ลากตัว / ปล่อย", ImVec2(thirdW, 34.0f))) SendFactionAction(3, g_FactionSelTarget);
+            ImGui::SameLine();
+            if (ImGui::Button("ยัดขึ้นรถ", ImVec2(thirdW, 34.0f))) SendFactionAction(4, g_FactionSelTarget);
+            ImGui::SameLine();
+            if (ImGui::Button("เอาลงรถ", ImVec2(thirdW, 34.0f))) SendFactionAction(5, g_FactionSelTarget);
+
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.10f, 0.45f, 0.72f, 1.0f));
+            if (ImGui::Button("ค้นตัวดูของในกระเป๋า", ImVec2(rightSz.x - 8.0f, 34.0f))) SendFactionAction(6, g_FactionSelTarget);
+            ImGui::PopStyleColor();
+
+            if (fcCopy.searchTargetId >= 0)
+            {
+                ImGui::TextColored(ImVec4(0.98f, 0.80f, 0.08f, 1.0f), "กระเป๋าของ %s:", fcCopy.searchTargetName.c_str());
+                ImGui::BeginChild("##SearchBox", ImVec2(rightSz.x - 8.0f, 96.0f), true);
+                if (fcCopy.searchItems.empty()) ImGui::TextDisabled("กระเป๋าว่างเปล่า");
+                for (const auto& si : fcCopy.searchItems)
+                {
+                    ImGui::PushID(si.slot + 900);
+                    ImGui::Text("%s (x%d)", si.name.c_str(), si.amt);
+                    ImGui::SameLine(rightSz.x - 106.0f);
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.22f, 0.25f, 1.0f));
+                    if (ImGui::Button("ยึดของ", ImVec2(76.0f, 22.0f)))
+                    {
+                        SendFactionAction(7, fcCopy.searchTargetId, si.slot);
+                    }
+                    ImGui::PopStyleColor();
+                    ImGui::PopID();
+                }
+                ImGui::EndChild();
+            }
+
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.97f, 0.44f, 0.44f, 1.0f), "ส่งเข้าเรือนจำ (ประกาศกลางจอบน):");
+            ImGui::SetNextItemWidth(90.0f);
+            ImGui::InputTextWithHint("##jmin", "นาที", g_FactJailMinBuf, sizeof(g_FactJailMinBuf), ImGuiInputTextFlags_CharsDecimal);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(rightSz.x - 108.0f);
+            ImGui::InputTextWithHint("##jrsn", "ข้อหา (เช่น ปล้นร้านค้า)...", g_FactJailReason, sizeof(g_FactJailReason));
+
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.80f, 0.20f, 0.22f, 1.0f));
+            if (ImGui::Button("เจลส่งเรือนจำ + ประกาศ", ImVec2(rightSz.x - 8.0f, 36.0f)))
+            {
+                int mins = atoi(g_FactJailMinBuf);
+                if (mins < 1) mins = 1;
+                SendFactionAction(8, g_FactionSelTarget, mins, g_FactJailReason);
+            }
+            ImGui::PopStyleColor();
+        }
+        else if (fcCopy.type == 2) // Medic
+        {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.22f, 0.35f, 1.0f));
+            if (ImGui::Button("รักษาผู้ป่วย (+100 HP)", ImVec2(rightSz.x - 8.0f, 44.0f)))
+                SendFactionAction(9, g_FactionSelTarget);
+            ImGui::PopStyleColor();
+        }
+        else if (fcCopy.type == 3) // Mechanic
+        {
+            if (ImGui::Button("ซ่อมรถให้เป้าหมาย", ImVec2(halfW, 44.0f))) SendFactionAction(10, g_FactionSelTarget);
+            ImGui::SameLine();
+            if (ImGui::Button("เติมน้ำมันฉุกเฉิน +35%", ImVec2(halfW, 44.0f))) SendFactionAction(11, g_FactionSelTarget);
+        }
+        else if (fcCopy.type == 4) // Council
+        {
+            ImGui::SetNextItemWidth(rightSz.x - 8.0f);
+            ImGui::InputTextWithHint("##govtxt", "ข้อความประกาศสภา...", g_FactGovBuf, sizeof(g_FactGovBuf));
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.65f, 0.10f, 1.0f));
+            if (ImGui::Button("ประกาศสภา (ขึ้นกลางจอบน)", ImVec2(rightSz.x - 8.0f, 40.0f)))
+            {
+                SendFactionAction(12, -1, 0, g_FactGovBuf);
+                g_FactGovBuf[0] = '\0';
+            }
+            ImGui::PopStyleColor();
+        }
+
+        if (fcCopy.myRank >= 4)
+        {
+            ImGui::Spacing();
+            ImGui::Separator();
+            if (ImGui::Button("เชิญเข้าสังกัด", ImVec2(halfW, 32.0f))) SendFactionAction(14, g_FactionSelTarget);
+            ImGui::SameLine();
+            if (ImGui::Button("ไล่ออกจากสังกัด", ImVec2(halfW, 32.0f))) SendFactionAction(15, g_FactionSelTarget);
+        }
+
+        if (fcCopy.type == 5 && fcCopy.myRank >= 5) // Gang Leader Color Picker
+        {
+            static const int32_t kGangCols[6] = {
+                (int32_t)0x34D399FF, (int32_t)0x38BDF8FF, (int32_t)0xF43F5EFF,
+                (int32_t)0xA855F7FF, (int32_t)0xFACC15FF, (int32_t)0xFB923CFF
+            };
+            static const ImVec4 kGangUi[6] = {
+                ImVec4(0.20f,0.83f,0.60f,1.0f), ImVec4(0.22f,0.74f,0.97f,1.0f), ImVec4(0.96f,0.25f,0.37f,1.0f),
+                ImVec4(0.66f,0.33f,0.97f,1.0f), ImVec4(0.98f,0.80f,0.08f,1.0f), ImVec4(0.98f,0.57f,0.24f,1.0f)
+            };
+            ImGui::Text("เปลี่ยนสีประจำแก๊ง:");
+            for (int ci = 0; ci < 6; ++ci)
+            {
+                if (ci > 0) ImGui::SameLine();
+                ImGui::PushID(ci + 1200);
+                ImGui::PushStyleColor(ImGuiCol_Button, kGangUi[ci]);
+                if (ImGui::Button("##gc", ImVec2(34.0f, 26.0f))) SendFactionAction(13, -1, kGangCols[ci]);
+                ImGui::PopStyleColor();
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopID();
+}
+
 static void RenderNotifyUI()
 {
     std::vector<NotifyToast> snapshot;
@@ -2909,6 +3240,34 @@ static void RenderNotifyUI()
         float alpha = (rem < 0.55f) ? (rem / 0.55f) : tIn;
         if (alpha < 0.0f) alpha = 0.0f;
         if (alpha > 1.0f) alpha = 1.0f;
+
+        if (t.type == 4) // Top-Center Announcement Banner (Jail / Council)
+        {
+            float slideY = -60.0f * (1.0f - easeOut);
+            float maxBW = vp->Size.x * 0.52f;
+            if (maxBW < 420.0f) maxBW = 420.0f;
+            ImVec2 tagSz = ImGui::CalcTextSize(t.tag.c_str());
+            ImVec2 msgSz = ImGui::CalcTextSize(t.msg.c_str(), nullptr, false, maxBW - 36.0f);
+            float bw = (std::max)(380.0f, (std::min)(maxBW, (std::max)(tagSz.x, msgSz.x) + 44.0f));
+            float bh = 22.0f + tagSz.y + msgSz.y + 10.0f;
+            ImVec2 b0(vp->GetCenter().x - bw * 0.5f, 22.0f + slideY);
+            ImVec2 b1(b0.x + bw, b0.y + bh);
+
+            ImU32 bAccent = (t.tag.find("JAIL") != std::string::npos)
+                ? IM_COL32(248, 113, 113, static_cast<int>(255 * alpha))
+                : IM_COL32(250, 204, 21, static_cast<int>(255 * alpha));
+
+            dl->AddRectFilled(ImVec2(b0.x + 2, b0.y + 3), ImVec2(b1.x + 2, b1.y + 3), IM_COL32(0, 0, 0, static_cast<int>(150 * alpha)), 12.0f);
+            dl->AddRectFilled(b0, b1, IM_COL32(12, 18, 26, static_cast<int>(240 * alpha)), 12.0f);
+            dl->AddRect(b0, b1, bAccent, 12.0f, 0, 2.0f);
+
+            dl->AddText(ImVec2(vp->GetCenter().x - tagSz.x * 0.5f, b0.y + 8.0f), bAccent, t.tag.c_str());
+            dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                ImVec2(vp->GetCenter().x - msgSz.x * 0.5f, b0.y + 12.0f + tagSz.y),
+                IM_COL32(248, 250, 252, static_cast<int>(255 * alpha)),
+                t.msg.c_str(), nullptr, maxBW - 36.0f);
+            continue;
+        }
 
         float slideX = -320.0f * (1.0f - easeOut);
         if (rem < 0.55f) slideX -= 28.0f * (1.0f - alpha);
@@ -3438,6 +3797,78 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_FACTION_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, subId = 0;
+            bs.Read(dummyPid);
+            bs.Read(subId);
+
+            auto readStr8 = [&bs]() -> std::string {
+                uint8_t len = 0;
+                if (!bs.Read(len) || len == 0) return "";
+                std::string out(len, '\0');
+                bs.Read(&out[0], len);
+                return out;
+            };
+
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            if (subId == FACTION_S2C_OPEN)
+            {
+                bs.Read(g_Faction.factionId);
+                bs.Read(g_Faction.type);
+                bs.Read(g_Faction.myRank);
+                bs.Read(g_Faction.color);
+                bs.Read(g_Faction.maxMembers);
+                g_Faction.name = readStr8();
+
+                uint8_t nNear = 0;
+                bs.Read(nNear);
+                g_Faction.nearby.clear();
+                for (uint8_t k = 0; k < nNear; ++k)
+                {
+                    FactNearEntry e{};
+                    if (!bs.Read(e.id) || !bs.Read(e.dist) || !bs.Read(e.cuffed)) break;
+                    e.name = readStr8();
+                    g_Faction.nearby.push_back(e);
+                }
+
+                uint8_t nMem = 0;
+                bs.Read(nMem);
+                g_Faction.members.clear();
+                for (uint8_t k = 0; k < nMem; ++k)
+                {
+                    FactMemberEntry m{};
+                    if (!bs.Read(m.id) || !bs.Read(m.rank)) break;
+                    m.name = readStr8();
+                    g_Faction.members.push_back(m);
+                }
+                g_FactionSessionId++;
+                g_FactionAnim = 0.0f;
+                g_FactionOpen = true;
+            }
+            else if (subId == FACTION_S2C_SEARCH)
+            {
+                bs.Read(g_Faction.searchTargetId);
+                g_Faction.searchTargetName = readStr8();
+                uint8_t cnt = 0;
+                bs.Read(cnt);
+                g_Faction.searchItems.clear();
+                for (uint8_t k = 0; k < cnt; ++k)
+                {
+                    FactSearchEntry s{};
+                    if (!bs.Read(s.slot) || !bs.Read(s.itemId) || !bs.Read(s.amt)) break;
+                    s.name = readStr8();
+                    g_Faction.searchItems.push_back(s);
+                }
+            }
+            else if (subId == FACTION_S2C_CLOSE)
+            {
+                g_FactionOpen = false;
+            }
+            return false;
+        }
+
         if (pid == VF_NOTIFY_PACKET_ID && p->length >= 4)
         {
             RakNet::BitStream bs(p->data, p->length, false);
@@ -3623,6 +4054,20 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 SendAtmReqOpen();
             }
         }
+
+        if (wParam == 'H' && !g_InvOpen && !g_ShopOpen && !g_AtmOpen && !g_GarageOpen && !g_DealerOpen && !g_GachaOpen)
+        {
+            if (g_FactionOpen)
+            {
+                g_FactionOpen = false;
+                SendFactionClose();
+            }
+            else if (g_ServerAck)
+            {
+                SendFactionReqOpen();
+            }
+            return TRUE;
+        }
     }
 
     if (IsAnyUiOpen())
@@ -3641,6 +4086,7 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (g_GarageOpen) { g_GarageOpen = false; SendGarageClose(); }
             if (g_DealerOpen) { g_DealerOpen = false; SendDealerClose(); }
             if (g_GachaOpen && !g_GachaSpinning) { g_GachaOpen = false; SendGachaClose(); }
+            if (g_FactionOpen) { g_FactionOpen = false; SendFactionClose(); }
             return TRUE;
         }
 
@@ -3948,6 +4394,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 RenderGarageUI();
                 RenderDealerUI();
                 RenderGachaUI();
+                RenderFactionUI();
                 RenderNotifyUI();
 
                 ImGui::EndFrame();
