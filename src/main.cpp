@@ -2592,14 +2592,24 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 SendShopClose();
                 return TRUE;
             }
+            else if (g_GarageOpen)
+            {
+                g_GarageOpen = false;
+                SendGarageClose();
+                return TRUE;
+            }
             else if (g_ServerAck && g_Prompt.active)
             {
-                SendShopReqOpen();
+                if (g_Prompt.hint.find("การาจ") != std::string::npos || g_Prompt.hint.find("รถ") != std::string::npos)
+                    SendGarageReqOpen();
+                else
+                    SendShopReqOpen();
                 return TRUE;
             }
             else if (g_ServerAck)
             {
                 SendShopReqOpen();
+                SendGarageReqOpen();
             }
         }
 
@@ -2619,21 +2629,6 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             else if (g_ServerAck)
             {
                 SendAtmReqOpen();
-            }
-        }
-
-        if (wParam == 'E' && !g_InvOpen && !g_ShopOpen && !g_AtmOpen)
-        {
-            if (g_GarageOpen)
-            {
-                g_GarageOpen = false;
-                SendGarageClose();
-                return TRUE;
-            }
-            else if (g_ServerAck && g_Prompt.active && !g_Prompt.key.empty() && (g_Prompt.key[0] == 'E' || g_Prompt.key[0] == 'e'))
-            {
-                SendGarageReqOpen();
-                return TRUE;
             }
         }
     }
