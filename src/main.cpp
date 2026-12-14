@@ -809,14 +809,14 @@ static void RenderHudUI()
     };
 
     ImU32 hpCol = (g_HudSmoothHp < 25.0f)
-        ? IM_COL32(239, 68, 68, static_cast<int>(210.0f * g_HudAlpha))
-        : IM_COL32(68, 232, 130, static_cast<int>(195.0f * g_HudAlpha));
-    ImU32 armCol = IM_COL32(140, 225, 255, static_cast<int>(200.0f * g_HudAlpha));
+        ? IM_COL32(239, 68, 68, static_cast<int>(225.0f * g_HudAlpha))
+        : IM_COL32(68, 232, 130, static_cast<int>(220.0f * g_HudAlpha));
+    ImU32 armCol = IM_COL32(140, 225, 255, static_cast<int>(225.0f * g_HudAlpha));
 
     drawSlotBar(273.0f, 783.0f, 102.0f, 260.0f, 770.0f, 126.0f, g_HudSmoothHp, hpCol);
     drawSlotBar(263.0f, 757.0f, 158.0f, 258.0f, 750.0f, 169.0f, g_HudSmoothArm, armCol);
 
-    // สามเหลี่ยมอาหาร (ชี้ขึ้น) และน้ำ (ชี้ลง) เติมจากล่างขึ้นบน โปร่งแสงให้เห็นไอคอนด้านใน
+    // สามเหลี่ยมอาหาร (ชี้ขึ้น) และน้ำ (ชี้ลง) เติมจากล่างขึ้นบน ตรงพิกัดจริงใน hud_bg.png
     auto drawSlotTriangle = [&](float cx, float y0, float y1, float halfW, float pct, ImU32 col, bool pointUp)
     {
         float frac = clamp01(pct / 100.0f);
@@ -844,10 +844,10 @@ static void RenderHudUI()
         }
     };
 
-    ImU32 foodCol  = IM_COL32(245, 165, 25, static_cast<int>(160.0f * g_HudAlpha));
-    ImU32 waterCol = IM_COL32(25, 175, 245, static_cast<int>(160.0f * g_HudAlpha));
-    drawSlotTriangle(834.0f, 104.0f, 170.0f, 39.0f, g_HudSmoothFood,  foodCol,  true);
-    drawSlotTriangle(924.0f,  98.0f, 168.0f, 39.0f, g_HudSmoothWater, waterCol, false);
+    ImU32 foodCol  = IM_COL32(255, 165, 20, static_cast<int>(205.0f * g_HudAlpha));
+    ImU32 waterCol = IM_COL32(20, 185, 255, static_cast<int>(205.0f * g_HudAlpha));
+    drawSlotTriangle(857.0f, 104.0f, 175.0f, 45.0f, g_HudSmoothFood,  foodCol,  true);
+    drawSlotTriangle(932.0f,  99.0f, 172.0f, 38.0f, g_HudSmoothWater, waterCol, false);
 }
 
 static void RenderSpeedometerUI()
@@ -1539,6 +1539,8 @@ static void InitRakHookIfReady()
                 bs.Read(g_Hud.armour);
                 bs.Read(g_Hud.food);
                 bs.Read(g_Hud.water);
+                LogMsg("[HUD] sync hp=%u arm=%u food=%u water=%u",
+                    (unsigned)g_Hud.hp, (unsigned)g_Hud.armour, (unsigned)g_Hud.food, (unsigned)g_Hud.water);
             }
             return false;
         }
