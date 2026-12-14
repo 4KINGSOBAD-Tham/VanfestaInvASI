@@ -393,6 +393,7 @@ static int          g_CrimeCement         = 0;
 static int          g_CrimeWire           = 0;
 static int          g_CrimeWeed           = 0;
 static int          g_CrimeExtraMin       = 0;
+static int          g_CrimeBailMin        = 0;
 
 static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen || g_GachaOpen || g_FactionOpen; }
 
@@ -3154,18 +3155,33 @@ static void RenderFactionUI()
                 drawCrimeRow("cc4", "เวลาเพิ่มเอง (นาที)",  g_CrimeExtraMin, "เพิ่มเติม");
 
                 int totalItems = g_CrimeCement + g_CrimeWire + g_CrimeWeed;
-                int totalMins  = totalItems * 5 + g_CrimeExtraMin;
-                int totalFine  = totalItems * 1000;
-                int totalBail  = totalMins * 1000;
+                int rawMins    = totalItems * 5 + g_CrimeExtraMin;
+                if (g_CrimeBailMin > rawMins) g_CrimeBailMin = rawMins;
+                if (g_CrimeBailMin < 0) g_CrimeBailMin = 0;
+
+                ImGui::PushID("cc5");
+                ImGui::Text("ประกัน (-1น. / +$1,000)");
+                ImGui::SameLine(rightSz.x - 195.0f);
+                ImGui::TextDisabled("ลดเวลา");
+                ImGui::SameLine(rightSz.x - 102.0f);
+                if (ImGui::Button("-", ImVec2(26.0f, 24.0f)) && g_CrimeBailMin > 0) g_CrimeBailMin--;
+                ImGui::SameLine();
+                ImGui::Text("%2d", g_CrimeBailMin);
+                ImGui::SameLine();
+                if (ImGui::Button("+", ImVec2(26.0f, 24.0f)) && g_CrimeBailMin < rawMins) g_CrimeBailMin++;
+                ImGui::PopID();
+
+                int finalMins  = rawMins - g_CrimeBailMin;
+                int totalFine  = totalItems * 1000 + g_CrimeBailMin * 1000;
 
                 ImGui::Separator();
                 ImGui::TextColored(ImVec4(0.98f, 0.80f, 0.08f, 1.0f),
-                    "รวมจำคุก: %d นาที  |  ค่าปรับ: $%d  |  ประกัน: $%d", totalMins, totalFine, totalBail);
+                    "จำคุก: %d นาที  |  จ่ายรวม: $%d (ประกัน %d น.)", finalMins, totalFine, g_CrimeBailMin);
 
                 ImGui::SetNextItemWidth(rightSz.x - 8.0f);
                 ImGui::InputTextWithHint("##jrsn", "ข้อหาเพิ่มเติม (ถ้ามี)...", g_FactJailReason, sizeof(g_FactJailReason));
 
-                if (totalMins < 1) ImGui::BeginDisabled();
+                if (rawMins < 1) ImGui::BeginDisabled();
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.80f, 0.20f, 0.22f, 1.0f));
                 if (ImGui::Button("ส่งเรือนจำ + ปรับ + ประกาศ", ImVec2(rightSz.x - 8.0f, 36.0f)))
                 {
@@ -3173,18 +3189,19 @@ static void RenderFactionUI()
                     if (g_CrimeCement > 0) rsn += "ปูน x" + std::to_string(g_CrimeCement);
                     if (g_CrimeWire > 0)   { if (!rsn.empty()) rsn += ", "; rsn += "สายไฟ x" + std::to_string(g_CrimeWire); }
                     if (g_CrimeWeed > 0)   { if (!rsn.empty()) rsn += ", "; rsn += "กัญชา x" + std::to_string(g_CrimeWeed); }
+                    if (g_CrimeBailMin > 0){ if (!rsn.empty()) rsn += " | "; rsn += "ประกัน " + std::to_string(g_CrimeBailMin) + "น."; }
                     if (g_FactJailReason[0] != '\0')
                     {
                         if (!rsn.empty()) rsn += " | ";
                         rsn += g_FactJailReason;
                     }
                     if (rsn.empty()) rsn = "ทำผิดกฎหมาย";
-                    SendFactionAction(8, g_FactionSelTarget, totalMins, rsn.c_str(), totalFine);
-                    g_CrimeCement = g_CrimeWire = g_CrimeWeed = g_CrimeExtraMin = 0;
+                    SendFactionAction(8, g_FactionSelTarget, finalMins, rsn.c_str(), totalFine);
+                    g_CrimeCement = g_CrimeWire = g_CrimeWeed = g_CrimeExtraMin = g_CrimeBailMin = 0;
                     g_FactJailReason[0] = '\0';
                 }
                 ImGui::PopStyleColor();
-                if (totalMins < 1) ImGui::EndDisabled();
+                if (rawMins < 1) ImGui::EndDisabled();
             }
         }
         else if (fcCopy.type == 2) // Medic
