@@ -233,14 +233,17 @@ static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_At
 
 // Hook Typedefs
 using EndScene_t       = HRESULT(APIENTRY*)(IDirect3DDevice9*);
+using Present_t        = HRESULT(APIENTRY*)(IDirect3DDevice9*, CONST RECT*, CONST RECT*, HWND, CONST RGNDATA*);
 using Reset_t          = HRESULT(APIENTRY*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
 using SetCursorPos_t   = BOOL(WINAPI*)(int, int);
 using GetDeviceState_t = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8A*, DWORD, LPVOID);
 
 static EndScene_t       g_OrigEndScene       = nullptr;
+static Present_t        g_OrigPresent        = nullptr;
 static Reset_t          g_OrigReset          = nullptr;
 static SetCursorPos_t   g_OrigSetCursorPos   = nullptr;
 static GetDeviceState_t g_OrigGetDeviceState = nullptr;
+static bool             g_RenderedThisFrame  = false;
 
 static void LogMsg(const char* fmt, ...)
 {
@@ -2525,8 +2528,9 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 g_ShopSessionId++;
                 g_ShopAnim = 0.0f;
                 g_ShopSearchBuf[0] = '\0';
+                LogMsg("[STATE] Shop OPENED (session=%d)", g_ShopSessionId);
             }
-            else if (!g_InvOpen)
+            else if (!g_InvOpen && !g_AtmOpen && !g_AuthOpen)
             {
                 g_NeedEmptyFrame = true;
                 SetCursor(nullptr);
@@ -2534,6 +2538,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 io.ClearInputKeys();
                 io.AddMouseButtonEvent(0, false);
                 io.AddMouseButtonEvent(1, false);
+                LogMsg("[STATE] Shop CLOSED (session=%d)", g_ShopSessionId);
             }
         }
 
@@ -2567,6 +2572,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 g_AtmTab = 0;
                 g_AtmAmtBuf[0] = '\0';
                 g_AtmTargetBuf[0] = '\0';
+                LogMsg("[STATE] Atm OPENED (session=%d)", g_AtmSessionId);
             }
             else if (!g_InvOpen && !g_ShopOpen && !g_AuthOpen)
             {
@@ -2576,14 +2582,16 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 io.ClearInputKeys();
                 io.AddMouseButtonEvent(0, false);
                 io.AddMouseButtonEvent(1, false);
+                LogMsg("[STATE] Atm CLOSED (session=%d)", g_AtmSessionId);
             }
         }
 
         io.MouseDrawCursor = IsAnyUiOpen();
 
         HRESULT coop = device->TestCooperativeLevel();
-        if (coop == D3D_OK)
+        if (coop == D3D_OK && !g_RenderedThisFrame)
         {
+            g_RenderedThisFrame = true;
             if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f || g_Hud.active || g_HudAlpha > 0.01f || g_Prompt.active || g_PromptAlpha > 0.01f)
             {
                 g_NeedEmptyFrame = true;
@@ -2635,8 +2643,15 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
     return g_OrigEndScene(device);
 }
 
+static HRESULT APIENTRY HookedPresent(IDirect3DDevice9* device, CONST RECT* pSourceRect, CONST RECT* pDestRect, HWND hDestWindowOverride, CONST RGNDATA* pDirtyRegion)
+{
+    g_RenderedThisFrame = false;
+    return g_OrigPresent(device, pSourceRect, pDestRect, hDestWindowOverride, pDirtyRegion);
+}
+
 static HRESULT APIENTRY HookedReset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* pPresentationParameters)
 {
+    g_RenderedThisFrame = false;
     LogMsg("[D3D9] HookedReset called (g_ImGuiReady=%d, fg=%p, hwnd=%p, wndproc=%p)",
         (int)g_ImGuiReady, (void*)GetForegroundWindow(), (void*)g_hWnd,
         (void*)GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC));
@@ -2685,6 +2700,7 @@ static DWORD WINAPI InitThread(LPVOID)
             void** vtable = *reinterpret_cast<void***>(dummyDev);
             rakhook::wrappers::minhook::initialize();
             MH_CreateHook(vtable[42], reinterpret_cast<void*>(&HookedEndScene), reinterpret_cast<void**>(&g_OrigEndScene));
+            MH_CreateHook(vtable[17], reinterpret_cast<void*>(&HookedPresent), reinterpret_cast<void**>(&g_OrigPresent));
             MH_CreateHook(vtable[16], reinterpret_cast<void*>(&HookedReset), reinterpret_cast<void**>(&g_OrigReset));
             MH_CreateHookApi(L"user32.dll", "SetCursorPos", reinterpret_cast<void*>(&HookedSetCursorPos), reinterpret_cast<void**>(&g_OrigSetCursorPos));
 
