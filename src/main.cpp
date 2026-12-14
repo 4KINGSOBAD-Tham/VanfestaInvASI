@@ -39,6 +39,7 @@ static constexpr uint8_t VF_SHOP_PACKET_ID   = 222;
 static constexpr uint8_t VF_AUTH_PACKET_ID   = 223;
 static constexpr uint8_t VF_HUD_PACKET_ID    = 224;
 static constexpr uint8_t VF_ATM_PACKET_ID    = 225;
+static constexpr uint8_t VF_PROMPT_PACKET_ID = 226;
 
 static constexpr uint8_t ATM_S2C_OPEN     = 1;
 static constexpr uint8_t ATM_S2C_SYNC     = 2;
@@ -214,6 +215,15 @@ static char  g_AtmAmtBuf[32]    = "";
 static char  g_AtmTargetBuf[16] = "";
 static int   g_AtmSessionId = 1;
 static float g_AtmAnim      = 0.0f;
+
+struct PromptState {
+    bool        active = false;
+    std::string key    = "E";
+    std::string title  = "";
+    std::string hint   = "";
+};
+static PromptState g_Prompt{};
+static float g_PromptAlpha = 0.0f;
 
 static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen; }
 
@@ -956,6 +966,74 @@ static void RenderHudUI()
             pt(918.0f, 104.0f), pt(946.0f, 136.0f),
             ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
     }
+}
+
+static void RenderPromptUI()
+{
+    PromptState prCopy{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        prCopy = g_Prompt;
+    }
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    float targetAlpha = (prCopy.active && !IsAnyUiOpen()) ? 1.0f : 0.0f;
+    g_PromptAlpha += (targetAlpha - g_PromptAlpha) * (std::min)(1.0f, dt * 14.0f);
+    if (g_PromptAlpha < 0.01f)
+    {
+        g_PromptAlpha = 0.0f;
+        return;
+    }
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImFont* font = ImGui::GetFont();
+    float baseSz = ImGui::GetFontSize();
+    float titleSz = baseSz * 1.02f;
+    float hintSz  = baseSz * 0.88f;
+
+    ImVec2 keyTextSz   = font->CalcTextSizeA(titleSz, FLT_MAX, 0.0f, prCopy.key.c_str());
+    ImVec2 titleTextSz = font->CalcTextSizeA(titleSz, FLT_MAX, 0.0f, prCopy.title.c_str());
+    ImVec2 hintTextSz  = font->CalcTextSizeA(hintSz,  FLT_MAX, 0.0f, prCopy.hint.c_str());
+
+    const float keyBox   = 28.0f;
+    const float padX     = 12.0f;
+    const float gapX     = 10.0f;
+    const float pillH    = 42.0f;
+    const float textW    = (std::max)(titleTextSz.x, hintTextSz.x);
+    const float pillW    = padX + keyBox + gapX + textW + padX + 4.0f;
+
+    float slideY = (1.0f - g_PromptAlpha) * 8.0f;
+    float x0 = vp->GetCenter().x - pillW * 0.5f;
+    float y0 = vp->Size.y - pillH - 28.0f + slideY;
+    ImVec2 p0(x0, y0);
+    ImVec2 p1(x0 + pillW, y0 + pillH);
+
+    int aBg  = static_cast<int>(228.0f * g_PromptAlpha);
+    int aRim = static_cast<int>(185.0f * g_PromptAlpha);
+    int aTxt = static_cast<int>(255.0f * g_PromptAlpha);
+
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y + 3.0f), ImVec2(p1.x + 2.0f, p1.y + 3.0f),
+        IM_COL32(0, 0, 0, static_cast<int>(110.0f * g_PromptAlpha)), 10.0f);
+    dl->AddRectFilled(p0, p1, IM_COL32(11, 19, 25, aBg), 10.0f);
+    dl->AddRect(p0, p1, IM_COL32(52, 211, 153, aRim), 10.0f, 0, 1.3f);
+
+    // ปุ่มคีย์ลัด [ Y ] / [ N ] เรืองแสงมรกตด้านซ้าย
+    ImVec2 k0(x0 + padX, y0 + (pillH - keyBox) * 0.5f);
+    ImVec2 k1(k0.x + keyBox, k0.y + keyBox);
+    dl->AddRectFilled(k0, k1, IM_COL32(16, 78, 59, static_cast<int>(235.0f * g_PromptAlpha)), 7.0f);
+    dl->AddRect(k0, k1, IM_COL32(52, 211, 153, aTxt), 7.0f, 0, 1.4f);
+    dl->AddText(font, titleSz,
+        ImVec2(k0.x + (keyBox - keyTextSz.x) * 0.5f, k0.y + (keyBox - keyTextSz.y) * 0.5f - 0.5f),
+        IM_COL32(255, 255, 255, aTxt), prCopy.key.c_str());
+
+    // ชื่อจุด + คำแนะนำสั้นๆ ด้านขวา
+    float tx = k1.x + gapX;
+    float ty1 = y0 + 6.0f;
+    float ty2 = y0 + 22.0f;
+    dl->AddText(font, titleSz, ImVec2(tx, ty1), IM_COL32(241, 245, 249, aTxt), prCopy.title.c_str());
+    dl->AddText(font, hintSz,  ImVec2(tx, ty2), IM_COL32(52, 211, 153, aTxt),  prCopy.hint.c_str());
 }
 
 static void RenderSpeedometerUI()
@@ -2055,6 +2133,32 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_PROMPT_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, show = 0;
+            bs.Read(dummyPid);
+            bs.Read(show);
+
+            auto readStr8 = [&bs]() -> std::string {
+                uint8_t len = 0;
+                if (!bs.Read(len) || len == 0) return "";
+                std::string out(len, '\0');
+                bs.Read(&out[0], len);
+                return out;
+            };
+
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            g_Prompt.active = (show != 0);
+            if (g_Prompt.active)
+            {
+                g_Prompt.key   = readStr8();
+                g_Prompt.title = readStr8();
+                g_Prompt.hint  = readStr8();
+            }
+            return false;
+        }
+
         return true;
     };
 
@@ -2429,7 +2533,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
         HRESULT coop = device->TestCooperativeLevel();
         if (coop == D3D_OK)
         {
-            if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f || g_Hud.active || g_HudAlpha > 0.01f)
+            if (IsAnyUiOpen() || g_Speedo.active || g_SpeedoAlpha > 0.01f || g_Hud.active || g_HudAlpha > 0.01f || g_Prompt.active || g_PromptAlpha > 0.01f)
             {
                 g_NeedEmptyFrame = true;
                 ImGui_ImplDX9_NewFrame();
@@ -2454,6 +2558,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 ImGui::NewFrame();
 
                 RenderHudUI();
+                RenderPromptUI();
                 RenderSpeedometerUI();
                 RenderInventoryUI();
                 RenderShopUI();
