@@ -144,7 +144,9 @@ static IDirect3DTexture9* g_MainBgTexture = nullptr;
 static IDirect3DTexture9* g_SpeedoBgTexture = nullptr;
 static IDirect3DTexture9* g_ShopBgTexture = nullptr;
 static IDirect3DTexture9* g_AuthBgTexture = nullptr;
-static IDirect3DTexture9* g_HudBgTexture  = nullptr;
+static IDirect3DTexture9* g_HudBgTexture       = nullptr;
+static IDirect3DTexture9* g_HudFoodIconTex     = nullptr;
+static IDirect3DTexture9* g_HudWaterIconTex    = nullptr;
 static ImFont* g_BigFont = nullptr;
 
 struct HudState {
@@ -381,6 +383,14 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     if (!g_HudBgTexture)
     {
         g_HudBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\hud_bg.png");
+    }
+    if (!g_HudFoodIconTex)
+    {
+        g_HudFoodIconTex = LoadPngTexture(device, "VanfestaInv\\icons\\hud_icon_food.png");
+    }
+    if (!g_HudWaterIconTex)
+    {
+        g_HudWaterIconTex = LoadPngTexture(device, "VanfestaInv\\icons\\hud_icon_water.png");
     }
 }
 
@@ -782,11 +792,11 @@ static void RenderHudUI()
     if (s < 0.72f) s = 0.72f;
     if (s > 1.50f) s = 1.50f;
 
-    // กรอบ HUD ใหม่ (hud_bg.png: 1015x247) ชิดซ้ายล่างสุด
+    // กรอบ HUD ใหม่ (hud_bg.png: 1015x247) ชิดขอบซ้ายล่างสุด
     const float hudW = 305.0f * s;
     const float hudH = hudW * (247.0f / 1015.0f);
-    const float hudX = 6.0f * s;
-    const float hudY = vp->Size.y - hudH - (6.0f * s);
+    const float hudX = 0.0f;
+    const float hudY = vp->Size.y - hudH + (2.0f * s);
 
     auto pt = [&](float px, float py) -> ImVec2
     {
@@ -862,6 +872,20 @@ static void RenderHudUI()
     ImU32 waterCol = IM_COL32(20, 185, 255, static_cast<int>(205.0f * g_HudAlpha));
     drawSlotTriangle(857.0f, 105.0f, 174.0f, 44.0f, g_HudSmoothFood,  foodCol,  true);
     drawSlotTriangle(932.0f,  99.0f, 171.0f, 37.0f, g_HudSmoothWater, waterCol, false);
+
+    // วาดไอคอนเบอร์เกอร์และหยดน้ำทับด้านบนหลอดสีให้เห็นชัดเจน
+    if (g_HudFoodIconTex)
+    {
+        dl->AddImage((ImTextureID)(intptr_t)g_HudFoodIconTex,
+            pt(838.0f, 134.0f), pt(876.0f, 164.0f),
+            ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+    }
+    if (g_HudWaterIconTex)
+    {
+        dl->AddImage((ImTextureID)(intptr_t)g_HudWaterIconTex,
+            pt(918.0f, 104.0f), pt(946.0f, 136.0f),
+            ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+    }
 }
 
 static void RenderSpeedometerUI()
