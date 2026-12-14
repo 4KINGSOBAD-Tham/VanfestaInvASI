@@ -388,6 +388,11 @@ static float        g_FactionAnim      = 0.0f;
 static char         g_FactJailMinBuf[16]  = "5";
 static char         g_FactJailReason[96]  = "";
 static char         g_FactGovBuf[96]      = "";
+static int          g_FactPoliceTab       = 0; // 0=Control/Search, 1=AutoCharge/Jail
+static int          g_CrimeCement         = 0;
+static int          g_CrimeWire           = 0;
+static int          g_CrimeWeed           = 0;
+static int          g_CrimeExtraMin       = 0;
 
 static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen || g_GachaOpen || g_FactionOpen; }
 
@@ -651,7 +656,7 @@ static void SendFactionReqOpen()
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
-static void SendFactionAction(uint8_t actId, int32_t targetId, int32_t arg1 = 0, const char* text = "")
+static void SendFactionAction(uint8_t actId, int32_t targetId, int32_t arg1 = 0, const char* text = "", int32_t arg2 = 0)
 {
     if (!g_RakHookReady) return;
     uint8_t len = static_cast<uint8_t>((std::min)(strlen(text), size_t(95)));
@@ -661,6 +666,7 @@ static void SendFactionAction(uint8_t actId, int32_t targetId, int32_t arg1 = 0,
     bs.Write(actId);
     bs.Write(targetId);
     bs.Write(arg1);
+    bs.Write(arg2);
     bs.Write(len);
     if (len > 0) bs.Write(text, len);
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
@@ -3080,57 +3086,106 @@ static void RenderFactionUI()
 
         if (fcCopy.type == 1) // Police
         {
-            if (ImGui::Button("ใส่กุญแจมือ", ImVec2(halfW, 34.0f))) SendFactionAction(1, g_FactionSelTarget);
-            ImGui::SameLine();
-            if (ImGui::Button("ถอดกุญแจมือ", ImVec2(halfW, 34.0f))) SendFactionAction(2, g_FactionSelTarget);
-
-            if (ImGui::Button("ลากตัว / ปล่อย", ImVec2(thirdW, 34.0f))) SendFactionAction(3, g_FactionSelTarget);
-            ImGui::SameLine();
-            if (ImGui::Button("ยัดขึ้นรถ", ImVec2(thirdW, 34.0f))) SendFactionAction(4, g_FactionSelTarget);
-            ImGui::SameLine();
-            if (ImGui::Button("เอาลงรถ", ImVec2(thirdW, 34.0f))) SendFactionAction(5, g_FactionSelTarget);
-
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.10f, 0.45f, 0.72f, 1.0f));
-            if (ImGui::Button("ค้นตัวดูของในกระเป๋า", ImVec2(rightSz.x - 8.0f, 34.0f))) SendFactionAction(6, g_FactionSelTarget);
+            ImGui::PushStyleColor(ImGuiCol_Button, g_FactPoliceTab == 0 ? ImVec4(0.10f, 0.50f, 0.80f, 1.0f) : ImVec4(0.12f, 0.18f, 0.24f, 1.0f));
+            if (ImGui::Button("ควบคุมตัว / ค้นตัว", ImVec2(halfW, 30.0f))) g_FactPoliceTab = 0;
             ImGui::PopStyleColor();
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button, g_FactPoliceTab == 1 ? ImVec4(0.78f, 0.22f, 0.25f, 1.0f) : ImVec4(0.12f, 0.18f, 0.24f, 1.0f));
+            if (ImGui::Button("คดีออโต้ / ส่งเรือนจำ", ImVec2(halfW, 30.0f))) g_FactPoliceTab = 1;
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
 
-            if (fcCopy.searchTargetId >= 0)
+            if (g_FactPoliceTab == 0)
             {
-                ImGui::TextColored(ImVec4(0.98f, 0.80f, 0.08f, 1.0f), "กระเป๋าของ %s:", fcCopy.searchTargetName.c_str());
-                ImGui::BeginChild("##SearchBox", ImVec2(rightSz.x - 8.0f, 96.0f), true);
-                if (fcCopy.searchItems.empty()) ImGui::TextDisabled("กระเป๋าว่างเปล่า");
-                for (const auto& si : fcCopy.searchItems)
+                if (ImGui::Button("ใส่กุญแจมือ", ImVec2(halfW, 34.0f))) SendFactionAction(1, g_FactionSelTarget);
+                ImGui::SameLine();
+                if (ImGui::Button("ถอดกุญแจมือ", ImVec2(halfW, 34.0f))) SendFactionAction(2, g_FactionSelTarget);
+
+                if (ImGui::Button("ลากตัว / ปล่อย", ImVec2(thirdW, 34.0f))) SendFactionAction(3, g_FactionSelTarget);
+                ImGui::SameLine();
+                if (ImGui::Button("ยัดขึ้นรถ", ImVec2(thirdW, 34.0f))) SendFactionAction(4, g_FactionSelTarget);
+                ImGui::SameLine();
+                if (ImGui::Button("เอาลงรถ", ImVec2(thirdW, 34.0f))) SendFactionAction(5, g_FactionSelTarget);
+
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.10f, 0.45f, 0.72f, 1.0f));
+                if (ImGui::Button("ค้นตัวดูของในกระเป๋า", ImVec2(rightSz.x - 8.0f, 34.0f))) SendFactionAction(6, g_FactionSelTarget);
+                ImGui::PopStyleColor();
+
+                if (fcCopy.searchTargetId >= 0)
                 {
-                    ImGui::PushID(si.slot + 900);
-                    ImGui::Text("%s (x%d)", si.name.c_str(), si.amt);
-                    ImGui::SameLine(rightSz.x - 106.0f);
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.22f, 0.25f, 1.0f));
-                    if (ImGui::Button("ยึดของ", ImVec2(76.0f, 22.0f)))
+                    ImGui::TextColored(ImVec4(0.98f, 0.80f, 0.08f, 1.0f), "กระเป๋าของ %s:", fcCopy.searchTargetName.c_str());
+                    ImGui::BeginChild("##SearchBox", ImVec2(rightSz.x - 8.0f, 130.0f), true);
+                    if (fcCopy.searchItems.empty()) ImGui::TextDisabled("กระเป๋าว่างเปล่า");
+                    for (const auto& si : fcCopy.searchItems)
                     {
-                        SendFactionAction(7, fcCopy.searchTargetId, si.slot);
+                        ImGui::PushID(si.slot + 900);
+                        ImGui::Text("%s (x%d)", si.name.c_str(), si.amt);
+                        ImGui::SameLine(rightSz.x - 106.0f);
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.22f, 0.25f, 1.0f));
+                        if (ImGui::Button("ยึดของ", ImVec2(76.0f, 22.0f)))
+                        {
+                            SendFactionAction(7, fcCopy.searchTargetId, si.slot);
+                        }
+                        ImGui::PopStyleColor();
+                        ImGui::PopID();
                     }
-                    ImGui::PopStyleColor();
-                    ImGui::PopID();
+                    ImGui::EndChild();
                 }
-                ImGui::EndChild();
             }
-
-            ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.97f, 0.44f, 0.44f, 1.0f), "ส่งเข้าเรือนจำ (ประกาศกลางจอบน):");
-            ImGui::SetNextItemWidth(90.0f);
-            ImGui::InputTextWithHint("##jmin", "นาที", g_FactJailMinBuf, sizeof(g_FactJailMinBuf), ImGuiInputTextFlags_CharsDecimal);
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(rightSz.x - 108.0f);
-            ImGui::InputTextWithHint("##jrsn", "ข้อหา (เช่น ปล้นร้านค้า)...", g_FactJailReason, sizeof(g_FactJailReason));
-
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.80f, 0.20f, 0.22f, 1.0f));
-            if (ImGui::Button("เจลส่งเรือนจำ + ประกาศ", ImVec2(rightSz.x - 8.0f, 36.0f)))
+            else
             {
-                int mins = atoi(g_FactJailMinBuf);
-                if (mins < 1) mins = 1;
-                SendFactionAction(8, g_FactionSelTarget, mins, g_FactJailReason);
+                auto drawCrimeRow = [&](const char* id, const char* label, int& count, const char* note) {
+                    ImGui::PushID(id);
+                    ImGui::Text("%s", label);
+                    ImGui::SameLine(rightSz.x - 195.0f);
+                    ImGui::TextDisabled("%s", note);
+                    ImGui::SameLine(rightSz.x - 102.0f);
+                    if (ImGui::Button("-", ImVec2(26.0f, 24.0f)) && count > 0) count--;
+                    ImGui::SameLine();
+                    ImGui::Text("%2d", count);
+                    ImGui::SameLine();
+                    if (ImGui::Button("+", ImVec2(26.0f, 24.0f)) && count < 99) count++;
+                    ImGui::PopID();
+                };
+
+                drawCrimeRow("cc1", "ปูน (5น. / $1,000)",   g_CrimeCement,   "ต่อชิ้น");
+                drawCrimeRow("cc2", "สายไฟ (5น. / $1,000)", g_CrimeWire,     "ต่อชิ้น");
+                drawCrimeRow("cc3", "กัญชา (5น. / $1,000)", g_CrimeWeed,     "ต่อชิ้น");
+                drawCrimeRow("cc4", "เวลาเพิ่มเอง (นาที)",  g_CrimeExtraMin, "เพิ่มเติม");
+
+                int totalItems = g_CrimeCement + g_CrimeWire + g_CrimeWeed;
+                int totalMins  = totalItems * 5 + g_CrimeExtraMin;
+                int totalFine  = totalItems * 1000;
+                int totalBail  = totalMins * 1000;
+
+                ImGui::Separator();
+                ImGui::TextColored(ImVec4(0.98f, 0.80f, 0.08f, 1.0f),
+                    "รวมจำคุก: %d นาที  |  ค่าปรับ: $%d  |  ประกัน: $%d", totalMins, totalFine, totalBail);
+
+                ImGui::SetNextItemWidth(rightSz.x - 8.0f);
+                ImGui::InputTextWithHint("##jrsn", "ข้อหาเพิ่มเติม (ถ้ามี)...", g_FactJailReason, sizeof(g_FactJailReason));
+
+                if (totalMins < 1) ImGui::BeginDisabled();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.80f, 0.20f, 0.22f, 1.0f));
+                if (ImGui::Button("ส่งเรือนจำ + ปรับ + ประกาศ", ImVec2(rightSz.x - 8.0f, 36.0f)))
+                {
+                    std::string rsn;
+                    if (g_CrimeCement > 0) rsn += "ปูน x" + std::to_string(g_CrimeCement);
+                    if (g_CrimeWire > 0)   { if (!rsn.empty()) rsn += ", "; rsn += "สายไฟ x" + std::to_string(g_CrimeWire); }
+                    if (g_CrimeWeed > 0)   { if (!rsn.empty()) rsn += ", "; rsn += "กัญชา x" + std::to_string(g_CrimeWeed); }
+                    if (g_FactJailReason[0] != '\0')
+                    {
+                        if (!rsn.empty()) rsn += " | ";
+                        rsn += g_FactJailReason;
+                    }
+                    if (rsn.empty()) rsn = "ทำผิดกฎหมาย";
+                    SendFactionAction(8, g_FactionSelTarget, totalMins, rsn.c_str(), totalFine);
+                    g_CrimeCement = g_CrimeWire = g_CrimeWeed = g_CrimeExtraMin = 0;
+                    g_FactJailReason[0] = '\0';
+                }
+                ImGui::PopStyleColor();
+                if (totalMins < 1) ImGui::EndDisabled();
             }
-            ImGui::PopStyleColor();
         }
         else if (fcCopy.type == 2) // Medic
         {
