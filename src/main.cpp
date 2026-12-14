@@ -2100,8 +2100,12 @@ static void RenderGarageUI()
             ImVec2 s1(s0.x + rightSz.x, s0.y + boxH);
             ImDrawList* rdl = ImGui::GetWindowDrawList();
 
-            std::string vehImgKey = "vehicles\\" + std::to_string(v.model) + ".png";
+            std::string vehImgKey = "VanfestaInv\\icons\\vehicles\\" + std::to_string(v.model) + ".png";
             IDirect3DTexture9* vehTex = GetOrLoadIcon(vehImgKey);
+            if (!vehTex)
+            {
+                vehTex = GetOrLoadIcon(std::to_string(v.model) + ".png");
+            }
             if (vehTex)
             {
                 float pad = 12.0f;
