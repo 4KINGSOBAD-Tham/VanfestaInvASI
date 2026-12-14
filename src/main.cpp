@@ -41,6 +41,13 @@ static constexpr uint8_t VF_HUD_PACKET_ID    = 224;
 static constexpr uint8_t VF_ATM_PACKET_ID    = 225;
 static constexpr uint8_t VF_PROMPT_PACKET_ID = 226;
 static constexpr uint8_t VF_GARAGE_PACKET_ID = 227;
+static constexpr uint8_t VF_DEALER_PACKET_ID = 228;
+
+static constexpr uint8_t DEALER_S2C_OPEN     = 1;
+static constexpr uint8_t DEALER_S2C_CLOSE    = 2;
+static constexpr uint8_t DEALER_C2S_REQ_OPEN = 1;
+static constexpr uint8_t DEALER_C2S_BUY      = 2;
+static constexpr uint8_t DEALER_C2S_CLOSE    = 3;
 
 static constexpr uint8_t GARAGE_S2C_OPEN     = 1;
 static constexpr uint8_t GARAGE_S2C_CLOSE    = 2;
@@ -165,6 +172,7 @@ static IDirect3DTexture9* g_ShopBgTexture = nullptr;
 static IDirect3DTexture9* g_AuthBgTexture = nullptr;
 static IDirect3DTexture9* g_AtmBgTexture  = nullptr;
 static IDirect3DTexture9* g_GarageBgTexture = nullptr;
+static IDirect3DTexture9* g_DealerBgTexture = nullptr;
 static IDirect3DTexture9* g_HudBgTexture       = nullptr;
 static IDirect3DTexture9* g_HudFoodIconTex     = nullptr;
 static IDirect3DTexture9* g_HudWaterIconTex    = nullptr;
@@ -257,7 +265,24 @@ static int         g_GarageSelIdx    = -1;
 static int         g_GarageSessionId = 1;
 static float       g_GarageAnim      = 0.0f;
 
-static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen; }
+struct DealerVehEntry {
+    uint16_t model = 400;
+    int32_t  price = 0;
+};
+struct DealerState {
+    int32_t     dealerId   = 0;
+    int32_t     playerCash = 0;
+    std::string dealerName = "Vanfesta Motors";
+    std::vector<DealerVehEntry> vehicles;
+};
+static bool        g_DealerOpen      = false;
+static DealerState g_Dealer{};
+static int         g_DealerSelIdx    = -1;
+static int         g_DealerColorIdx  = 0;
+static int         g_DealerSessionId = 1;
+static float       g_DealerAnim      = 0.0f;
+
+static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen; }
 
 // Hook Typedefs
 using EndScene_t       = HRESULT(APIENTRY*)(IDirect3DDevice9*);
@@ -450,6 +475,37 @@ static void SendGarageClose()
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
+static void SendDealerReqOpen()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_DEALER_PACKET_ID);
+    bs.Write(DEALER_C2S_REQ_OPEN);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendDealerBuy(int32_t dealerId, uint16_t model, uint8_t c1, uint8_t c2)
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_DEALER_PACKET_ID);
+    bs.Write(DEALER_C2S_BUY);
+    bs.Write(dealerId);
+    bs.Write(model);
+    bs.Write(c1);
+    bs.Write(c2);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendDealerClose()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_DEALER_PACKET_ID);
+    bs.Write(DEALER_C2S_CLOSE);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
 static bool IsSampTyping()
 {
     uintptr_t sampBase = reinterpret_cast<uintptr_t>(GetModuleHandleA("samp.dll"));
@@ -545,6 +601,10 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     if (!g_GarageBgTexture)
     {
         g_GarageBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\garage_bg.png");
+    }
+    if (!g_DealerBgTexture)
+    {
+        g_DealerBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\dealership_bg.png");
     }
     if (!g_HudBgTexture)
     {
@@ -2191,6 +2251,209 @@ static void RenderGarageUI()
     ImGui::PopID();
 }
 
+static void RenderDealerUI()
+{
+    if (!g_DealerOpen) return;
+
+    DealerState dlCopy{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        dlCopy = g_Dealer;
+    }
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    g_DealerAnim += (1.0f - g_DealerAnim) * (std::min)(1.0f, dt * 13.0f);
+    if (g_DealerAnim > 0.995f) g_DealerAnim = 1.0f;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImVec2 center = vp->GetCenter();
+
+    float baseW = vp->Size.x * 0.56f;
+    if (baseW < 620.0f) baseW = 620.0f;
+    if (baseW > 840.0f) baseW = 840.0f;
+    float w = baseW * (0.94f + 0.06f * g_DealerAnim);
+    float h = w * (640.0f / 1100.0f);
+
+    ImVec2 winPos(center.x - w * 0.5f, center.y - h * 0.5f);
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar
+                           | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
+
+    ImGui::PushID(g_DealerSessionId + 50000);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_DealerAnim);
+    if (ImGui::Begin("##VanfestaDealer", nullptr, flags))
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p0 = winPos;
+        ImVec2 p1(p0.x + w, p0.y + h);
+        int a255 = static_cast<int>(255.0f * g_DealerAnim);
+
+        if (g_DealerBgTexture)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)g_DealerBgTexture, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+        }
+        else
+        {
+            dl->AddRectFilled(p0, p1, IM_COL32(11, 18, 25, static_cast<int>(242 * g_DealerAnim)), 16.0f);
+            dl->AddRect(p0, p1, IM_COL32(250, 204, 21, static_cast<int>(190 * g_DealerAnim)), 16.0f, 0, 2.0f);
+        }
+
+        // Header
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (146.0f / 1100.0f), p0.y + h * (44.0f / 640.0f)));
+        ImGui::BeginGroup();
+        ImGui::SetWindowFontScale(1.22f);
+        ImGui::TextColored(ImVec4(0.980f, 0.800f, 0.080f, 1.0f), "VANFESTA DEALERSHIP");
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::TextDisabled("%s  |  เงินสด: $%d", dlCopy.dealerName.c_str(), dlCopy.playerCash);
+        ImGui::EndGroup();
+
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (1014.0f / 1100.0f), p0.y + h * (52.0f / 640.0f)));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.118f, 0.176f, 0.216f, 0.85f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.75f, 0.20f, 0.22f, 0.92f));
+        if (ImGui::Button("X", ImVec2(w * (40.0f / 1100.0f), h * (40.0f / 640.0f))))
+        {
+            g_DealerOpen = false;
+            SendDealerClose();
+        }
+        ImGui::PopStyleColor(2);
+
+        // Left Panel: Vehicles for sale
+        ImVec2 listPos(p0.x + w * (46.0f / 1100.0f), p0.y + h * (158.0f / 640.0f));
+        ImVec2 listSz(w * (492.0f / 1100.0f), h * (432.0f / 640.0f));
+        ImGui::SetCursorScreenPos(listPos);
+        ImGui::BeginChild("##DealerList", listSz, false, ImGuiWindowFlags_NoBackground);
+        if (dlCopy.vehicles.empty())
+        {
+            ImGui::TextDisabled("ยังไม่มีรถวางขายในโชว์รูมนี้");
+        }
+        else
+        {
+            for (int i = 0; i < static_cast<int>(dlCopy.vehicles.size()); ++i)
+            {
+                const auto& v = dlCopy.vehicles[i];
+                bool sel = (g_DealerSelIdx == i);
+                ImGui::PushID(i);
+                ImVec2 c0 = ImGui::GetCursorScreenPos();
+                ImVec2 c1(c0.x + listSz.x - 10.0f, c0.y + 52.0f);
+                if (ImGui::InvisibleButton("##drow", ImVec2(listSz.x - 10.0f, 52.0f)))
+                {
+                    g_DealerSelIdx = i;
+                }
+                ImDrawList* ldl = ImGui::GetWindowDrawList();
+                ldl->AddRectFilled(c0, c1, sel ? IM_COL32(24, 58, 48, 225) : IM_COL32(16, 28, 36, 200), 8.0f);
+                ldl->AddRect(c0, c1, sel ? IM_COL32(250, 204, 21, 240) : IM_COL32(45, 70, 82, 160), 8.0f, 0, sel ? 1.8f : 1.0f);
+
+                ldl->AddText(ImVec2(c0.x + 12.0f, c0.y + 8.0f), IM_COL32(240, 253, 244, 255), GetGarageVehName(v.model));
+                char modBuf[32];
+                snprintf(modBuf, sizeof(modBuf), "Model #%u", v.model);
+                ldl->AddText(ImVec2(c0.x + 12.0f, c0.y + 28.0f), IM_COL32(148, 163, 184, 255), modBuf);
+
+                char prBuf[32];
+                snprintf(prBuf, sizeof(prBuf), "$%d", v.price);
+                ImVec2 prSz = ImGui::CalcTextSize(prBuf);
+                ldl->AddText(ImVec2(c1.x - prSz.x - 12.0f, c0.y + 17.0f), IM_COL32(52, 211, 153, 255), prBuf);
+
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+
+        // Right Panel: Vehicle Image Showcase + Color Picker + Buy
+        ImVec2 rightPos(p0.x + w * (592.0f / 1100.0f), p0.y + h * (164.0f / 640.0f));
+        ImVec2 rightSz(w * (454.0f / 1100.0f), h * (420.0f / 640.0f));
+        ImGui::SetCursorScreenPos(rightPos);
+        ImGui::BeginChild("##DealerRight", rightSz, false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        if (g_DealerSelIdx >= 0 && g_DealerSelIdx < static_cast<int>(dlCopy.vehicles.size()))
+        {
+            const auto& v = dlCopy.vehicles[g_DealerSelIdx];
+            float boxH = h * (205.0f / 640.0f);
+            ImVec2 s0 = ImGui::GetCursorScreenPos();
+            ImVec2 s1(s0.x + rightSz.x, s0.y + boxH);
+            ImDrawList* rdl = ImGui::GetWindowDrawList();
+
+            IDirect3DTexture9* vehTex = GetOrLoadIcon("VanfestaInv\\icons\\vehicles\\" + std::to_string(v.model) + ".png");
+            if (!vehTex) vehTex = GetOrLoadIcon(std::to_string(v.model) + ".png");
+            if (vehTex)
+            {
+                float pad = 12.0f;
+                rdl->AddImage((ImTextureID)(intptr_t)vehTex,
+                    ImVec2(s0.x + pad, s0.y + pad), ImVec2(s1.x - pad, s1.y - pad),
+                    ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+            }
+            else
+            {
+                float cx = (s0.x + s1.x) * 0.5f;
+                float cy = (s0.y + s1.y) * 0.5f + 6.0f;
+                float cw = rightSz.x * 0.52f;
+                float ch = boxH * 0.34f;
+                rdl->AddCircleFilled(ImVec2(cx, cy), cw * 0.42f, IM_COL32(250, 204, 21, 24));
+                rdl->AddRectFilled(ImVec2(cx - cw * 0.5f, cy - ch * 0.25f), ImVec2(cx + cw * 0.5f, cy + ch * 0.45f), IM_COL32(28, 46, 56, 235), 10.0f);
+                rdl->AddRect(ImVec2(cx - cw * 0.5f, cy - ch * 0.25f), ImVec2(cx + cw * 0.5f, cy + ch * 0.45f), IM_COL32(250, 204, 21, 210), 10.0f, 0, 1.8f);
+                rdl->AddCircleFilled(ImVec2(cx - cw * 0.30f, cy + ch * 0.48f), ch * 0.34f, IM_COL32(12, 18, 22, 255));
+                rdl->AddCircle(ImVec2(cx - cw * 0.30f, cy + ch * 0.48f), ch * 0.34f, IM_COL32(52, 211, 153, 230), 20, 2.0f);
+                rdl->AddCircleFilled(ImVec2(cx + cw * 0.30f, cy + ch * 0.48f), ch * 0.34f, IM_COL32(12, 18, 22, 255));
+                rdl->AddCircle(ImVec2(cx + cw * 0.30f, cy + ch * 0.48f), ch * 0.34f, IM_COL32(52, 211, 153, 230), 20, 2.0f);
+            }
+
+            char badge[32];
+            snprintf(badge, sizeof(badge), "MODEL #%u", v.model);
+            rdl->AddText(ImVec2(s0.x + 12.0f, s0.y + 10.0f), IM_COL32(250, 204, 21, 230), badge);
+
+            ImGui::SetCursorScreenPos(ImVec2(s0.x, s1.y + 12.0f));
+            ImGui::SetWindowFontScale(1.18f);
+            ImGui::TextColored(ImVec4(0.94f, 0.98f, 0.96f, 1.0f), "%s", GetGarageVehName(v.model));
+            ImGui::SetWindowFontScale(1.0f);
+            ImGui::TextColored(ImVec4(0.204f, 0.827f, 0.600f, 1.0f), "ราคา: $%d", v.price);
+            ImGui::Spacing();
+
+            // Color swatches (SA-MP vehicle color IDs)
+            static const uint8_t kSampCols[6] = { 1, 0, 3, 86, 79, 6 };
+            static const ImVec4 kUiCols[6] = {
+                ImVec4(0.95f,0.95f,0.95f,1.0f), ImVec4(0.10f,0.10f,0.12f,1.0f), ImVec4(0.82f,0.16f,0.18f,1.0f),
+                ImVec4(0.12f,0.72f,0.45f,1.0f), ImVec4(0.14f,0.45f,0.88f,1.0f), ImVec4(0.95f,0.75f,0.15f,1.0f)
+            };
+            ImGui::Text("เลือกสีรถ:");
+            for (int ci = 0; ci < 6; ++ci)
+            {
+                if (ci > 0) ImGui::SameLine();
+                ImGui::PushID(ci + 800);
+                ImGui::PushStyleColor(ImGuiCol_Button, kUiCols[ci]);
+                ImGui::PushStyleColor(ImGuiCol_Border, g_DealerColorIdx == ci ? ImVec4(1,1,1,1) : ImVec4(0.3f,0.3f,0.3f,0.6f));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, g_DealerColorIdx == ci ? 2.5f : 1.0f);
+                if (ImGui::Button("##col", ImVec2(28.0f, 24.0f))) g_DealerColorIdx = ci;
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor(2);
+                ImGui::PopID();
+            }
+
+            ImGui::Spacing();
+            bool canAfford = (dlCopy.playerCash >= v.price);
+            if (!canAfford) ImGui::BeginDisabled();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.063f, 0.725f, 0.506f, 0.96f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.204f, 0.827f, 0.600f, 1.0f));
+            if (ImGui::Button(canAfford ? "ซื้อรถเข้าการาจ" : "เงินสดไม่พอ", ImVec2(rightSz.x - 4.0f, 44.0f)))
+            {
+                uint8_t colId = kSampCols[g_DealerColorIdx % 6];
+                g_DealerOpen = false;
+                SendDealerBuy(dlCopy.dealerId, v.model, colId, colId);
+            }
+            ImGui::PopStyleColor(2);
+            if (!canAfford) ImGui::EndDisabled();
+        }
+        else
+        {
+            ImGui::TextDisabled("เลือกรถทางซ้ายเพื่อดูรายละเอียดและซื้อ");
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopID();
+}
+
 // -------------------------------------------------------------------------
 // RakHook Setup
 // -------------------------------------------------------------------------
@@ -2555,6 +2818,49 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_DEALER_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, subId = 0;
+            bs.Read(dummyPid);
+            bs.Read(subId);
+
+            auto readStr8 = [&bs]() -> std::string {
+                uint8_t len = 0;
+                if (!bs.Read(len) || len == 0) return "";
+                std::string out(len, '\0');
+                bs.Read(&out[0], len);
+                return out;
+            };
+
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            if (subId == DEALER_S2C_OPEN)
+            {
+                bs.Read(g_Dealer.dealerId);
+                bs.Read(g_Dealer.playerCash);
+                g_Dealer.dealerName = readStr8();
+                uint16_t count = 0;
+                bs.Read(count);
+                g_Dealer.vehicles.clear();
+                for (uint16_t k = 0; k < count; ++k)
+                {
+                    DealerVehEntry e{};
+                    if (!bs.Read(e.model) || !bs.Read(e.price)) break;
+                    g_Dealer.vehicles.push_back(e);
+                }
+                g_DealerSelIdx = g_Dealer.vehicles.empty() ? -1 : 0;
+                g_DealerColorIdx = 0;
+                g_DealerSessionId++;
+                g_DealerAnim = 0.0f;
+                g_DealerOpen = true;
+            }
+            else if (subId == DEALER_S2C_CLOSE)
+            {
+                g_DealerOpen = false;
+            }
+            return false;
+        }
+
         return true;
     };
 
@@ -2665,11 +2971,17 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 SendGarageClose();
                 return TRUE;
             }
+            else if (g_DealerOpen)
+            {
+                g_DealerOpen = false;
+                SendDealerClose();
+                return TRUE;
+            }
             else if (g_ServerAck)
             {
-                LogMsg("[INPUT] N pressed (prompt=%d) -> SendShopReqOpen + SendGarageReqOpen", (int)g_Prompt.active);
                 SendShopReqOpen();
                 SendGarageReqOpen();
+                SendDealerReqOpen();
                 if (g_Prompt.active) return TRUE;
             }
         }
@@ -2708,6 +3020,7 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (g_InvOpen)    { g_InvOpen = false; SendInvPacket(INV_C2S_CLOSE); }
             if (g_AtmOpen)    { g_AtmOpen = false; SendAtmClose(); }
             if (g_GarageOpen) { g_GarageOpen = false; SendGarageClose(); }
+            if (g_DealerOpen) { g_DealerOpen = false; SendDealerClose(); }
             return TRUE;
         }
 
@@ -3013,6 +3326,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 RenderAuthUI();
                 RenderAtmUI();
                 RenderGarageUI();
+                RenderDealerUI();
 
                 ImGui::EndFrame();
                 ImGui::Render();
