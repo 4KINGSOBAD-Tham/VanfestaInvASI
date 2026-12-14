@@ -42,6 +42,7 @@ static constexpr uint8_t VF_ATM_PACKET_ID    = 225;
 static constexpr uint8_t VF_PROMPT_PACKET_ID = 226;
 static constexpr uint8_t VF_GARAGE_PACKET_ID = 227;
 static constexpr uint8_t VF_DEALER_PACKET_ID = 228;
+static constexpr uint8_t VF_NOTIFY_PACKET_ID = 229;
 
 static constexpr uint8_t DEALER_S2C_OPEN     = 1;
 static constexpr uint8_t DEALER_S2C_CLOSE    = 2;
@@ -281,6 +282,15 @@ static int         g_DealerSelIdx    = -1;
 static int         g_DealerColorIdx  = 0;
 static int         g_DealerSessionId = 1;
 static float       g_DealerAnim      = 0.0f;
+
+struct NotifyToast {
+    uint8_t     type       = 0; // 0=INFO, 1=OK, 2=ERR, 3=WARN
+    float       duration   = 4.2f;
+    float       age        = 0.0f;
+    std::string tag;
+    std::string msg;
+};
+static std::vector<NotifyToast> g_NotifyToasts;
 
 static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen; }
 
@@ -977,6 +987,93 @@ static void RenderInventoryUI()
     ImGui::PopID();
 }
 
+static void RenderNotifyUI()
+{
+    std::vector<NotifyToast> snapshot;
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        for (auto it = g_NotifyToasts.begin(); it != g_NotifyToasts.end(); )
+        {
+            it->age += dt;
+            if (it->age >= it->duration)
+                it = g_NotifyToasts.erase(it);
+            else
+                ++it;
+        }
+        snapshot = g_NotifyToasts;
+    }
+
+    if (snapshot.empty()) return;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (!dl || !vp) return;
+
+    const float baseX = 18.0f;
+    float curY = vp->Size.y * 0.30f;
+    const float minW = 280.0f;
+    const float maxW = 390.0f;
+    const float padX = 14.0f;
+    const float padY = 10.0f;
+
+    int startIdx = static_cast<int>(snapshot.size()) > 5 ? static_cast<int>(snapshot.size()) - 5 : 0;
+    for (int i = startIdx; i < static_cast<int>(snapshot.size()); ++i)
+    {
+        const auto& t = snapshot[i];
+
+        float tIn = t.age / 0.28f;
+        if (tIn > 1.0f) tIn = 1.0f;
+        float easeOut = 1.0f - (1.0f - tIn) * (1.0f - tIn) * (1.0f - tIn);
+
+        float rem = t.duration - t.age;
+        float alpha = (rem < 0.55f) ? (rem / 0.55f) : tIn;
+        if (alpha < 0.0f) alpha = 0.0f;
+        if (alpha > 1.0f) alpha = 1.0f;
+
+        float slideX = -320.0f * (1.0f - easeOut);
+        if (rem < 0.55f) slideX -= 28.0f * (1.0f - alpha);
+
+        ImU32 accentCol = IM_COL32(56, 189, 248, static_cast<int>(255 * alpha)); // INFO cyan
+        if (t.type == 1)      accentCol = IM_COL32(52, 211, 153, static_cast<int>(255 * alpha)); // OK emerald
+        else if (t.type == 2) accentCol = IM_COL32(248, 113, 113, static_cast<int>(255 * alpha)); // ERR coral
+        else if (t.type == 3) accentCol = IM_COL32(250, 204, 21, static_cast<int>(255 * alpha));  // WARN gold
+
+        float wrapW = maxW - padX * 2.0f - 8.0f;
+        ImVec2 tagSz = ImGui::CalcTextSize(t.tag.c_str());
+        ImVec2 msgSz = ImGui::CalcTextSize(t.msg.c_str(), nullptr, false, wrapW);
+        float cardW = (std::max)(minW, (std::min)(maxW, (std::max)(tagSz.x, msgSz.x) + padX * 2.0f + 10.0f));
+        float cardH = padY * 2.0f + tagSz.y + 4.0f + msgSz.y + 6.0f;
+
+        ImVec2 p0(baseX + slideX, curY);
+        ImVec2 p1(p0.x + cardW, p0.y + cardH);
+
+        // Soft shadow + dark obsidian glass card
+        dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y + 3.0f), ImVec2(p1.x + 2.0f, p1.y + 3.0f), IM_COL32(0, 0, 0, static_cast<int>(130 * alpha)), 10.0f);
+        dl->AddRectFilled(p0, p1, IM_COL32(10, 18, 24, static_cast<int>(232 * alpha)), 10.0f);
+        dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(75 * alpha)), 10.0f, 0, 1.2f);
+
+        // Left colored accent bar
+        dl->AddRectFilled(ImVec2(p0.x, p0.y + 4.0f), ImVec2(p0.x + 4.5f, p1.y - 4.0f), accentCol, 3.0f);
+
+        // Tag & Body text
+        dl->AddText(ImVec2(p0.x + padX + 4.0f, p0.y + padY), accentCol, t.tag.c_str());
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(p0.x + padX + 4.0f, p0.y + padY + tagSz.y + 4.0f),
+            IM_COL32(241, 245, 249, static_cast<int>(255 * alpha)),
+            t.msg.c_str(), nullptr, wrapW);
+
+        // Thin countdown bar at bottom
+        float frac = 1.0f - (t.age / t.duration);
+        if (frac < 0.0f) frac = 0.0f;
+        dl->AddRectFilled(ImVec2(p0.x + 6.0f, p1.y - 3.0f), ImVec2(p0.x + 6.0f + (cardW - 12.0f) * frac, p1.y - 1.0f), accentCol, 1.0f);
+
+        curY += cardH + 8.0f;
+    }
+}
+
 static void RenderHudUI()
 {
     HudState hudCopy{};
@@ -1569,6 +1666,93 @@ static void RenderShopUI()
     ImGui::PopID();
 }
 
+static void RenderNotifyUI()
+{
+    std::vector<NotifyToast> snapshot;
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        for (auto it = g_NotifyToasts.begin(); it != g_NotifyToasts.end(); )
+        {
+            it->age += dt;
+            if (it->age >= it->duration)
+                it = g_NotifyToasts.erase(it);
+            else
+                ++it;
+        }
+        snapshot = g_NotifyToasts;
+    }
+
+    if (snapshot.empty()) return;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (!dl || !vp) return;
+
+    const float baseX = 18.0f;
+    float curY = vp->Size.y * 0.30f;
+    const float minW = 280.0f;
+    const float maxW = 390.0f;
+    const float padX = 14.0f;
+    const float padY = 10.0f;
+
+    int startIdx = static_cast<int>(snapshot.size()) > 5 ? static_cast<int>(snapshot.size()) - 5 : 0;
+    for (int i = startIdx; i < static_cast<int>(snapshot.size()); ++i)
+    {
+        const auto& t = snapshot[i];
+
+        float tIn = t.age / 0.28f;
+        if (tIn > 1.0f) tIn = 1.0f;
+        float easeOut = 1.0f - (1.0f - tIn) * (1.0f - tIn) * (1.0f - tIn);
+
+        float rem = t.duration - t.age;
+        float alpha = (rem < 0.55f) ? (rem / 0.55f) : tIn;
+        if (alpha < 0.0f) alpha = 0.0f;
+        if (alpha > 1.0f) alpha = 1.0f;
+
+        float slideX = -320.0f * (1.0f - easeOut);
+        if (rem < 0.55f) slideX -= 28.0f * (1.0f - alpha);
+
+        ImU32 accentCol = IM_COL32(56, 189, 248, static_cast<int>(255 * alpha)); // INFO cyan
+        if (t.type == 1)      accentCol = IM_COL32(52, 211, 153, static_cast<int>(255 * alpha)); // OK emerald
+        else if (t.type == 2) accentCol = IM_COL32(248, 113, 113, static_cast<int>(255 * alpha)); // ERR coral
+        else if (t.type == 3) accentCol = IM_COL32(250, 204, 21, static_cast<int>(255 * alpha));  // WARN gold
+
+        float wrapW = maxW - padX * 2.0f - 8.0f;
+        ImVec2 tagSz = ImGui::CalcTextSize(t.tag.c_str());
+        ImVec2 msgSz = ImGui::CalcTextSize(t.msg.c_str(), nullptr, false, wrapW);
+        float cardW = (std::max)(minW, (std::min)(maxW, (std::max)(tagSz.x, msgSz.x) + padX * 2.0f + 10.0f));
+        float cardH = padY * 2.0f + tagSz.y + 4.0f + msgSz.y + 6.0f;
+
+        ImVec2 p0(baseX + slideX, curY);
+        ImVec2 p1(p0.x + cardW, p0.y + cardH);
+
+        // Soft shadow + dark obsidian glass card
+        dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y + 3.0f), ImVec2(p1.x + 2.0f, p1.y + 3.0f), IM_COL32(0, 0, 0, static_cast<int>(130 * alpha)), 10.0f);
+        dl->AddRectFilled(p0, p1, IM_COL32(10, 18, 24, static_cast<int>(232 * alpha)), 10.0f);
+        dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(75 * alpha)), 10.0f, 0, 1.2f);
+
+        // Left colored accent bar
+        dl->AddRectFilled(ImVec2(p0.x, p0.y + 4.0f), ImVec2(p0.x + 4.5f, p1.y - 4.0f), accentCol, 3.0f);
+
+        // Tag & Body text
+        dl->AddText(ImVec2(p0.x + padX + 4.0f, p0.y + padY), accentCol, t.tag.c_str());
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(p0.x + padX + 4.0f, p0.y + padY + tagSz.y + 4.0f),
+            IM_COL32(241, 245, 249, static_cast<int>(255 * alpha)),
+            t.msg.c_str(), nullptr, wrapW);
+
+        // Thin countdown bar at bottom
+        float frac = 1.0f - (t.age / t.duration);
+        if (frac < 0.0f) frac = 0.0f;
+        dl->AddRectFilled(ImVec2(p0.x + 6.0f, p1.y - 3.0f), ImVec2(p0.x + 6.0f + (cardW - 12.0f) * frac, p1.y - 1.0f), accentCol, 1.0f);
+
+        curY += cardH + 8.0f;
+    }
+}
+
 static void RenderAuthUI()
 {
     if (!g_AuthOpen) return;
@@ -1754,6 +1938,93 @@ static void RenderAuthUI()
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopID();
+}
+
+static void RenderNotifyUI()
+{
+    std::vector<NotifyToast> snapshot;
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        for (auto it = g_NotifyToasts.begin(); it != g_NotifyToasts.end(); )
+        {
+            it->age += dt;
+            if (it->age >= it->duration)
+                it = g_NotifyToasts.erase(it);
+            else
+                ++it;
+        }
+        snapshot = g_NotifyToasts;
+    }
+
+    if (snapshot.empty()) return;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (!dl || !vp) return;
+
+    const float baseX = 18.0f;
+    float curY = vp->Size.y * 0.30f;
+    const float minW = 280.0f;
+    const float maxW = 390.0f;
+    const float padX = 14.0f;
+    const float padY = 10.0f;
+
+    int startIdx = static_cast<int>(snapshot.size()) > 5 ? static_cast<int>(snapshot.size()) - 5 : 0;
+    for (int i = startIdx; i < static_cast<int>(snapshot.size()); ++i)
+    {
+        const auto& t = snapshot[i];
+
+        float tIn = t.age / 0.28f;
+        if (tIn > 1.0f) tIn = 1.0f;
+        float easeOut = 1.0f - (1.0f - tIn) * (1.0f - tIn) * (1.0f - tIn);
+
+        float rem = t.duration - t.age;
+        float alpha = (rem < 0.55f) ? (rem / 0.55f) : tIn;
+        if (alpha < 0.0f) alpha = 0.0f;
+        if (alpha > 1.0f) alpha = 1.0f;
+
+        float slideX = -320.0f * (1.0f - easeOut);
+        if (rem < 0.55f) slideX -= 28.0f * (1.0f - alpha);
+
+        ImU32 accentCol = IM_COL32(56, 189, 248, static_cast<int>(255 * alpha)); // INFO cyan
+        if (t.type == 1)      accentCol = IM_COL32(52, 211, 153, static_cast<int>(255 * alpha)); // OK emerald
+        else if (t.type == 2) accentCol = IM_COL32(248, 113, 113, static_cast<int>(255 * alpha)); // ERR coral
+        else if (t.type == 3) accentCol = IM_COL32(250, 204, 21, static_cast<int>(255 * alpha));  // WARN gold
+
+        float wrapW = maxW - padX * 2.0f - 8.0f;
+        ImVec2 tagSz = ImGui::CalcTextSize(t.tag.c_str());
+        ImVec2 msgSz = ImGui::CalcTextSize(t.msg.c_str(), nullptr, false, wrapW);
+        float cardW = (std::max)(minW, (std::min)(maxW, (std::max)(tagSz.x, msgSz.x) + padX * 2.0f + 10.0f));
+        float cardH = padY * 2.0f + tagSz.y + 4.0f + msgSz.y + 6.0f;
+
+        ImVec2 p0(baseX + slideX, curY);
+        ImVec2 p1(p0.x + cardW, p0.y + cardH);
+
+        // Soft shadow + dark obsidian glass card
+        dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y + 3.0f), ImVec2(p1.x + 2.0f, p1.y + 3.0f), IM_COL32(0, 0, 0, static_cast<int>(130 * alpha)), 10.0f);
+        dl->AddRectFilled(p0, p1, IM_COL32(10, 18, 24, static_cast<int>(232 * alpha)), 10.0f);
+        dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(75 * alpha)), 10.0f, 0, 1.2f);
+
+        // Left colored accent bar
+        dl->AddRectFilled(ImVec2(p0.x, p0.y + 4.0f), ImVec2(p0.x + 4.5f, p1.y - 4.0f), accentCol, 3.0f);
+
+        // Tag & Body text
+        dl->AddText(ImVec2(p0.x + padX + 4.0f, p0.y + padY), accentCol, t.tag.c_str());
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(p0.x + padX + 4.0f, p0.y + padY + tagSz.y + 4.0f),
+            IM_COL32(241, 245, 249, static_cast<int>(255 * alpha)),
+            t.msg.c_str(), nullptr, wrapW);
+
+        // Thin countdown bar at bottom
+        float frac = 1.0f - (t.age / t.duration);
+        if (frac < 0.0f) frac = 0.0f;
+        dl->AddRectFilled(ImVec2(p0.x + 6.0f, p1.y - 3.0f), ImVec2(p0.x + 6.0f + (cardW - 12.0f) * frac, p1.y - 1.0f), accentCol, 1.0f);
+
+        curY += cardH + 8.0f;
+    }
 }
 
 static void RenderAtmUI()
@@ -2007,6 +2278,93 @@ static void RenderAtmUI()
     ImGui::PopID();
 }
 
+static void RenderNotifyUI()
+{
+    std::vector<NotifyToast> snapshot;
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        for (auto it = g_NotifyToasts.begin(); it != g_NotifyToasts.end(); )
+        {
+            it->age += dt;
+            if (it->age >= it->duration)
+                it = g_NotifyToasts.erase(it);
+            else
+                ++it;
+        }
+        snapshot = g_NotifyToasts;
+    }
+
+    if (snapshot.empty()) return;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (!dl || !vp) return;
+
+    const float baseX = 18.0f;
+    float curY = vp->Size.y * 0.30f;
+    const float minW = 280.0f;
+    const float maxW = 390.0f;
+    const float padX = 14.0f;
+    const float padY = 10.0f;
+
+    int startIdx = static_cast<int>(snapshot.size()) > 5 ? static_cast<int>(snapshot.size()) - 5 : 0;
+    for (int i = startIdx; i < static_cast<int>(snapshot.size()); ++i)
+    {
+        const auto& t = snapshot[i];
+
+        float tIn = t.age / 0.28f;
+        if (tIn > 1.0f) tIn = 1.0f;
+        float easeOut = 1.0f - (1.0f - tIn) * (1.0f - tIn) * (1.0f - tIn);
+
+        float rem = t.duration - t.age;
+        float alpha = (rem < 0.55f) ? (rem / 0.55f) : tIn;
+        if (alpha < 0.0f) alpha = 0.0f;
+        if (alpha > 1.0f) alpha = 1.0f;
+
+        float slideX = -320.0f * (1.0f - easeOut);
+        if (rem < 0.55f) slideX -= 28.0f * (1.0f - alpha);
+
+        ImU32 accentCol = IM_COL32(56, 189, 248, static_cast<int>(255 * alpha)); // INFO cyan
+        if (t.type == 1)      accentCol = IM_COL32(52, 211, 153, static_cast<int>(255 * alpha)); // OK emerald
+        else if (t.type == 2) accentCol = IM_COL32(248, 113, 113, static_cast<int>(255 * alpha)); // ERR coral
+        else if (t.type == 3) accentCol = IM_COL32(250, 204, 21, static_cast<int>(255 * alpha));  // WARN gold
+
+        float wrapW = maxW - padX * 2.0f - 8.0f;
+        ImVec2 tagSz = ImGui::CalcTextSize(t.tag.c_str());
+        ImVec2 msgSz = ImGui::CalcTextSize(t.msg.c_str(), nullptr, false, wrapW);
+        float cardW = (std::max)(minW, (std::min)(maxW, (std::max)(tagSz.x, msgSz.x) + padX * 2.0f + 10.0f));
+        float cardH = padY * 2.0f + tagSz.y + 4.0f + msgSz.y + 6.0f;
+
+        ImVec2 p0(baseX + slideX, curY);
+        ImVec2 p1(p0.x + cardW, p0.y + cardH);
+
+        // Soft shadow + dark obsidian glass card
+        dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y + 3.0f), ImVec2(p1.x + 2.0f, p1.y + 3.0f), IM_COL32(0, 0, 0, static_cast<int>(130 * alpha)), 10.0f);
+        dl->AddRectFilled(p0, p1, IM_COL32(10, 18, 24, static_cast<int>(232 * alpha)), 10.0f);
+        dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(75 * alpha)), 10.0f, 0, 1.2f);
+
+        // Left colored accent bar
+        dl->AddRectFilled(ImVec2(p0.x, p0.y + 4.0f), ImVec2(p0.x + 4.5f, p1.y - 4.0f), accentCol, 3.0f);
+
+        // Tag & Body text
+        dl->AddText(ImVec2(p0.x + padX + 4.0f, p0.y + padY), accentCol, t.tag.c_str());
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(p0.x + padX + 4.0f, p0.y + padY + tagSz.y + 4.0f),
+            IM_COL32(241, 245, 249, static_cast<int>(255 * alpha)),
+            t.msg.c_str(), nullptr, wrapW);
+
+        // Thin countdown bar at bottom
+        float frac = 1.0f - (t.age / t.duration);
+        if (frac < 0.0f) frac = 0.0f;
+        dl->AddRectFilled(ImVec2(p0.x + 6.0f, p1.y - 3.0f), ImVec2(p0.x + 6.0f + (cardW - 12.0f) * frac, p1.y - 1.0f), accentCol, 1.0f);
+
+        curY += cardH + 8.0f;
+    }
+}
+
 static const char* GetGarageVehName(uint16_t model)
 {
     static const char* kNames[] = {
@@ -2251,6 +2609,93 @@ static void RenderGarageUI()
     ImGui::PopID();
 }
 
+static void RenderNotifyUI()
+{
+    std::vector<NotifyToast> snapshot;
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        for (auto it = g_NotifyToasts.begin(); it != g_NotifyToasts.end(); )
+        {
+            it->age += dt;
+            if (it->age >= it->duration)
+                it = g_NotifyToasts.erase(it);
+            else
+                ++it;
+        }
+        snapshot = g_NotifyToasts;
+    }
+
+    if (snapshot.empty()) return;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (!dl || !vp) return;
+
+    const float baseX = 18.0f;
+    float curY = vp->Size.y * 0.30f;
+    const float minW = 280.0f;
+    const float maxW = 390.0f;
+    const float padX = 14.0f;
+    const float padY = 10.0f;
+
+    int startIdx = static_cast<int>(snapshot.size()) > 5 ? static_cast<int>(snapshot.size()) - 5 : 0;
+    for (int i = startIdx; i < static_cast<int>(snapshot.size()); ++i)
+    {
+        const auto& t = snapshot[i];
+
+        float tIn = t.age / 0.28f;
+        if (tIn > 1.0f) tIn = 1.0f;
+        float easeOut = 1.0f - (1.0f - tIn) * (1.0f - tIn) * (1.0f - tIn);
+
+        float rem = t.duration - t.age;
+        float alpha = (rem < 0.55f) ? (rem / 0.55f) : tIn;
+        if (alpha < 0.0f) alpha = 0.0f;
+        if (alpha > 1.0f) alpha = 1.0f;
+
+        float slideX = -320.0f * (1.0f - easeOut);
+        if (rem < 0.55f) slideX -= 28.0f * (1.0f - alpha);
+
+        ImU32 accentCol = IM_COL32(56, 189, 248, static_cast<int>(255 * alpha)); // INFO cyan
+        if (t.type == 1)      accentCol = IM_COL32(52, 211, 153, static_cast<int>(255 * alpha)); // OK emerald
+        else if (t.type == 2) accentCol = IM_COL32(248, 113, 113, static_cast<int>(255 * alpha)); // ERR coral
+        else if (t.type == 3) accentCol = IM_COL32(250, 204, 21, static_cast<int>(255 * alpha));  // WARN gold
+
+        float wrapW = maxW - padX * 2.0f - 8.0f;
+        ImVec2 tagSz = ImGui::CalcTextSize(t.tag.c_str());
+        ImVec2 msgSz = ImGui::CalcTextSize(t.msg.c_str(), nullptr, false, wrapW);
+        float cardW = (std::max)(minW, (std::min)(maxW, (std::max)(tagSz.x, msgSz.x) + padX * 2.0f + 10.0f));
+        float cardH = padY * 2.0f + tagSz.y + 4.0f + msgSz.y + 6.0f;
+
+        ImVec2 p0(baseX + slideX, curY);
+        ImVec2 p1(p0.x + cardW, p0.y + cardH);
+
+        // Soft shadow + dark obsidian glass card
+        dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y + 3.0f), ImVec2(p1.x + 2.0f, p1.y + 3.0f), IM_COL32(0, 0, 0, static_cast<int>(130 * alpha)), 10.0f);
+        dl->AddRectFilled(p0, p1, IM_COL32(10, 18, 24, static_cast<int>(232 * alpha)), 10.0f);
+        dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(75 * alpha)), 10.0f, 0, 1.2f);
+
+        // Left colored accent bar
+        dl->AddRectFilled(ImVec2(p0.x, p0.y + 4.0f), ImVec2(p0.x + 4.5f, p1.y - 4.0f), accentCol, 3.0f);
+
+        // Tag & Body text
+        dl->AddText(ImVec2(p0.x + padX + 4.0f, p0.y + padY), accentCol, t.tag.c_str());
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(p0.x + padX + 4.0f, p0.y + padY + tagSz.y + 4.0f),
+            IM_COL32(241, 245, 249, static_cast<int>(255 * alpha)),
+            t.msg.c_str(), nullptr, wrapW);
+
+        // Thin countdown bar at bottom
+        float frac = 1.0f - (t.age / t.duration);
+        if (frac < 0.0f) frac = 0.0f;
+        dl->AddRectFilled(ImVec2(p0.x + 6.0f, p1.y - 3.0f), ImVec2(p0.x + 6.0f + (cardW - 12.0f) * frac, p1.y - 1.0f), accentCol, 1.0f);
+
+        curY += cardH + 8.0f;
+    }
+}
+
 static void RenderDealerUI()
 {
     if (!g_DealerOpen) return;
@@ -2452,6 +2897,93 @@ static void RenderDealerUI()
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopID();
+}
+
+static void RenderNotifyUI()
+{
+    std::vector<NotifyToast> snapshot;
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        for (auto it = g_NotifyToasts.begin(); it != g_NotifyToasts.end(); )
+        {
+            it->age += dt;
+            if (it->age >= it->duration)
+                it = g_NotifyToasts.erase(it);
+            else
+                ++it;
+        }
+        snapshot = g_NotifyToasts;
+    }
+
+    if (snapshot.empty()) return;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (!dl || !vp) return;
+
+    const float baseX = 18.0f;
+    float curY = vp->Size.y * 0.30f;
+    const float minW = 280.0f;
+    const float maxW = 390.0f;
+    const float padX = 14.0f;
+    const float padY = 10.0f;
+
+    int startIdx = static_cast<int>(snapshot.size()) > 5 ? static_cast<int>(snapshot.size()) - 5 : 0;
+    for (int i = startIdx; i < static_cast<int>(snapshot.size()); ++i)
+    {
+        const auto& t = snapshot[i];
+
+        float tIn = t.age / 0.28f;
+        if (tIn > 1.0f) tIn = 1.0f;
+        float easeOut = 1.0f - (1.0f - tIn) * (1.0f - tIn) * (1.0f - tIn);
+
+        float rem = t.duration - t.age;
+        float alpha = (rem < 0.55f) ? (rem / 0.55f) : tIn;
+        if (alpha < 0.0f) alpha = 0.0f;
+        if (alpha > 1.0f) alpha = 1.0f;
+
+        float slideX = -320.0f * (1.0f - easeOut);
+        if (rem < 0.55f) slideX -= 28.0f * (1.0f - alpha);
+
+        ImU32 accentCol = IM_COL32(56, 189, 248, static_cast<int>(255 * alpha)); // INFO cyan
+        if (t.type == 1)      accentCol = IM_COL32(52, 211, 153, static_cast<int>(255 * alpha)); // OK emerald
+        else if (t.type == 2) accentCol = IM_COL32(248, 113, 113, static_cast<int>(255 * alpha)); // ERR coral
+        else if (t.type == 3) accentCol = IM_COL32(250, 204, 21, static_cast<int>(255 * alpha));  // WARN gold
+
+        float wrapW = maxW - padX * 2.0f - 8.0f;
+        ImVec2 tagSz = ImGui::CalcTextSize(t.tag.c_str());
+        ImVec2 msgSz = ImGui::CalcTextSize(t.msg.c_str(), nullptr, false, wrapW);
+        float cardW = (std::max)(minW, (std::min)(maxW, (std::max)(tagSz.x, msgSz.x) + padX * 2.0f + 10.0f));
+        float cardH = padY * 2.0f + tagSz.y + 4.0f + msgSz.y + 6.0f;
+
+        ImVec2 p0(baseX + slideX, curY);
+        ImVec2 p1(p0.x + cardW, p0.y + cardH);
+
+        // Soft shadow + dark obsidian glass card
+        dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y + 3.0f), ImVec2(p1.x + 2.0f, p1.y + 3.0f), IM_COL32(0, 0, 0, static_cast<int>(130 * alpha)), 10.0f);
+        dl->AddRectFilled(p0, p1, IM_COL32(10, 18, 24, static_cast<int>(232 * alpha)), 10.0f);
+        dl->AddRect(p0, p1, IM_COL32(52, 211, 153, static_cast<int>(75 * alpha)), 10.0f, 0, 1.2f);
+
+        // Left colored accent bar
+        dl->AddRectFilled(ImVec2(p0.x, p0.y + 4.0f), ImVec2(p0.x + 4.5f, p1.y - 4.0f), accentCol, 3.0f);
+
+        // Tag & Body text
+        dl->AddText(ImVec2(p0.x + padX + 4.0f, p0.y + padY), accentCol, t.tag.c_str());
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+            ImVec2(p0.x + padX + 4.0f, p0.y + padY + tagSz.y + 4.0f),
+            IM_COL32(241, 245, 249, static_cast<int>(255 * alpha)),
+            t.msg.c_str(), nullptr, wrapW);
+
+        // Thin countdown bar at bottom
+        float frac = 1.0f - (t.age / t.duration);
+        if (frac < 0.0f) frac = 0.0f;
+        dl->AddRectFilled(ImVec2(p0.x + 6.0f, p1.y - 3.0f), ImVec2(p0.x + 6.0f + (cardW - 12.0f) * frac, p1.y - 1.0f), accentCol, 1.0f);
+
+        curY += cardH + 8.0f;
+    }
 }
 
 // -------------------------------------------------------------------------
@@ -2858,6 +3390,38 @@ static void InitRakHookIfReady()
             {
                 g_DealerOpen = false;
             }
+            return false;
+        }
+
+        if (pid == VF_NOTIFY_PACKET_ID && p->length >= 4)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, type = 0;
+            uint16_t durMs = 4200;
+            bs.Read(dummyPid);
+            bs.Read(type);
+            bs.Read(durMs);
+
+            auto readStr8 = [&bs]() -> std::string {
+                uint8_t len = 0;
+                if (!bs.Read(len) || len == 0) return "";
+                std::string out(len, '\0');
+                bs.Read(&out[0], len);
+                return out;
+            };
+
+            NotifyToast toast{};
+            toast.type = type;
+            toast.duration = (durMs < 1200) ? 1.2f : (static_cast<float>(durMs) / 1000.0f);
+            toast.age = 0.0f;
+            toast.tag = readStr8();
+            toast.msg = readStr8();
+            if (toast.tag.empty()) toast.tag = "VANFESTA";
+
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            g_NotifyToasts.push_back(toast);
+            if (g_NotifyToasts.size() > 8)
+                g_NotifyToasts.erase(g_NotifyToasts.begin());
             return false;
         }
 
@@ -3327,6 +3891,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 RenderAtmUI();
                 RenderGarageUI();
                 RenderDealerUI();
+                RenderNotifyUI();
 
                 ImGui::EndFrame();
                 ImGui::Render();
