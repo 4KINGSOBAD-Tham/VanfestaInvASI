@@ -833,15 +833,16 @@ static void RenderHudUI()
     drawSlotBar(273.0f, 783.0f, 102.0f, 260.0f, 770.0f, 126.0f, g_HudSmoothHp, hpCol);
     drawSlotBar(263.0f, 757.0f, 158.0f, 258.0f, 750.0f, 169.0f, g_HudSmoothArm, armCol);
 
-    // สามเหลี่ยมอาหาร (ชี้ขึ้น) และน้ำ (ชี้ลง) เติมจากล่างขึ้นบน ตรงพิกัดจริงใน hud_bg.png
+    // สามเหลี่ยมอาหาร (ชี้ขึ้น) และน้ำ (ชี้ลง) เติมตามพื้นที่จริง (sqrt) เพื่อให้ 50% ดูครึ่งช่องพอดีไม่หลอกตา
     auto drawSlotTriangle = [&](float cx, float y0, float y1, float halfW, float pct, ImU32 col, bool pointUp)
     {
         float frac = clamp01(pct / 100.0f);
         if (frac <= 0.005f) return;
-        float fillY = y1 - (y1 - y0) * frac;
         if (pointUp)
         {
-            float hw = halfW * (1.0f - frac);
+            float hFrac = 1.0f - sqrtf(1.0f - frac);
+            float fillY = y1 - (y1 - y0) * hFrac;
+            float hw = halfW * (1.0f - hFrac);
             ImVec2 q[4] = {
                 pt(cx - hw, fillY),
                 pt(cx + hw, fillY),
@@ -852,7 +853,9 @@ static void RenderHudUI()
         }
         else
         {
-            float hw = halfW * frac;
+            float hFrac = sqrtf(frac);
+            float fillY = y1 - (y1 - y0) * hFrac;
+            float hw = halfW * hFrac;
             dl->AddTriangleFilled(
                 pt(cx - hw, fillY),
                 pt(cx + hw, fillY),
