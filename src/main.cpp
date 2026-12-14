@@ -219,6 +219,9 @@ static float g_AtmAnim      = 0.0f;
 
 struct PromptState {
     bool        active = false;
+    float       wx     = 0.0f;
+    float       wy     = 0.0f;
+    float       wz     = 0.0f;
     std::string key    = "E";
     std::string title  = "";
     std::string hint   = "";
@@ -1013,9 +1016,30 @@ static void RenderPromptUI()
     const float textW    = (std::max)(titleTextSz.x, hintTextSz.x);
     const float pillW    = padX + keyBox + gapX + textW + padX + 4.0f;
 
-    float slideY = (1.0f - g_PromptAlpha) * 8.0f;
+    float slideY = (1.0f - g_PromptAlpha) * 6.0f;
     float x0 = vp->GetCenter().x - pillW * 0.5f;
     float y0 = vp->Size.y - pillH - 28.0f + slideY;
+
+    // แปลงพิกัด 3D ในโลก GTA:SA (wx, wy, wz) เป็นพิกัดบนหน้าจอ 2D แทนที่ Text3D
+    struct RwV3d { float x, y, z; };
+    using CalcScreenCoors_t = bool(__cdecl*)(const RwV3d*, RwV3d*, float*, float*, bool, bool);
+    static auto CalcScreenCoors = reinterpret_cast<CalcScreenCoors_t>(0x71DAB0);
+    RwV3d worldPos{ prCopy.wx, prCopy.wy, prCopy.wz };
+    RwV3d screenPos{};
+    float sw = 0.0f, sh = 0.0f;
+    if (CalcScreenCoors(&worldPos, &screenPos, &sw, &sh, true, true) && screenPos.z > 0.1f)
+    {
+        x0 = screenPos.x - pillW * 0.5f;
+        y0 = screenPos.y - pillH * 0.5f + slideY;
+        if (x0 < 8.0f) x0 = 8.0f;
+        if (x0 + pillW > vp->Size.x - 8.0f) x0 = vp->Size.x - pillW - 8.0f;
+        if (y0 < 8.0f) y0 = 8.0f;
+        if (y0 + pillH > vp->Size.y - 8.0f) y0 = vp->Size.y - pillH - 8.0f;
+    }
+    else
+    {
+        return; // อยู่นอกมุมกล้อง ไม่ต้องวาด
+    }
     ImVec2 p0(x0, y0);
     ImVec2 p1(x0 + pillW, y0 + pillH);
 
@@ -2162,6 +2186,9 @@ static void InitRakHookIfReady()
             g_Prompt.active = (show != 0);
             if (g_Prompt.active)
             {
+                bs.Read(g_Prompt.wx);
+                bs.Read(g_Prompt.wy);
+                bs.Read(g_Prompt.wz);
                 g_Prompt.key   = readStr8();
                 g_Prompt.title = readStr8();
                 g_Prompt.hint  = readStr8();
