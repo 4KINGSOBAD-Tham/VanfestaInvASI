@@ -772,16 +772,10 @@ static void RenderHudUI()
     }
 
     auto clamp01 = [](float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); };
-    g_HudSmoothHp  = targetHp;
-    g_HudSmoothArm = targetArm;
-    float k = (std::min)(1.0f, dt * 24.0f);
-    auto stepSmooth = [&](float& cur, float tgt)
-    {
-        cur += (tgt - cur) * k;
-        if (fabsf(tgt - cur) < 0.25f) cur = tgt;
-    };
-    stepSmooth(g_HudSmoothFood,  static_cast<float>(hudCopy.food));
-    stepSmooth(g_HudSmoothWater, static_cast<float>(hudCopy.water));
+    g_HudSmoothHp    = targetHp;
+    g_HudSmoothArm   = targetArm;
+    g_HudSmoothFood  = static_cast<float>(hudCopy.food);
+    g_HudSmoothWater = static_cast<float>(hudCopy.water);
 
     ImGuiViewport* vp = ImGui::GetMainViewport();
     float s = vp->Size.y / 720.0f;
