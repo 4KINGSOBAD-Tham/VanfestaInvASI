@@ -144,11 +144,7 @@ static IDirect3DTexture9* g_MainBgTexture = nullptr;
 static IDirect3DTexture9* g_SpeedoBgTexture = nullptr;
 static IDirect3DTexture9* g_ShopBgTexture = nullptr;
 static IDirect3DTexture9* g_AuthBgTexture = nullptr;
-static IDirect3DTexture9* g_HudFrameTex      = nullptr;
-static IDirect3DTexture9* g_HudFoodEmptyTex  = nullptr;
-static IDirect3DTexture9* g_HudFoodFullTex   = nullptr;
-static IDirect3DTexture9* g_HudWaterEmptyTex = nullptr;
-static IDirect3DTexture9* g_HudWaterFullTex  = nullptr;
+static IDirect3DTexture9* g_HudBgTexture  = nullptr;
 static ImFont* g_BigFont = nullptr;
 
 struct HudState {
@@ -382,11 +378,10 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     {
         g_AuthBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\auth_bg.png");
     }
-    if (!g_HudFrameTex)      g_HudFrameTex      = LoadPngTexture(device, "VanfestaInv\\icons\\hud_frame.png");
-    if (!g_HudFoodEmptyTex)  g_HudFoodEmptyTex  = LoadPngTexture(device, "VanfestaInv\\icons\\hud_food_empty.png");
-    if (!g_HudFoodFullTex)   g_HudFoodFullTex   = LoadPngTexture(device, "VanfestaInv\\icons\\hud_food_full.png");
-    if (!g_HudWaterEmptyTex) g_HudWaterEmptyTex = LoadPngTexture(device, "VanfestaInv\\icons\\hud_water_empty.png");
-    if (!g_HudWaterFullTex)  g_HudWaterFullTex  = LoadPngTexture(device, "VanfestaInv\\icons\\hud_water_full.png");
+    if (!g_HudBgTexture)
+    {
+        g_HudBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\hud_bg.png");
+    }
 }
 
 static void ApplyVanfestaStyle()
@@ -773,159 +768,86 @@ static void RenderHudUI()
 
     ImGuiViewport* vp = ImGui::GetMainViewport();
     float s = vp->Size.y / 720.0f;
-    if (s < 0.75f) s = 0.75f;
+    if (s < 0.72f) s = 0.72f;
     if (s > 1.50f) s = 1.50f;
 
-    // โครง HUD สไตล์ Vanfesta Legacy (ImGui Vector ล้วน คมชัด ไม่เพี้ยน ชิดซ้ายล่างสุด)
-    const float padX   = 10.0f * s;
-    const float padBot = 10.0f * s;
-    const float totalH = 48.0f * s;
-    const float baseY  = vp->Size.y - padBot - totalH;
+    // กรอบ HUD ใหม่ (hud_bg.png: 1015x247) ชิดซ้ายล่างสุด
+    const float hudW = 305.0f * s;
+    const float hudH = hudW * (247.0f / 1015.0f);
+    const float hudX = 6.0f * s;
+    const float hudY = vp->Size.y - hudH - (6.0f * s);
+
+    auto pt = [&](float px, float py) -> ImVec2
+    {
+        return ImVec2(hudX + hudW * (px / 1015.0f), hudY + hudH * (py / 247.0f));
+    };
 
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     int a255 = static_cast<int>(255.0f * g_HudAlpha);
-    ImU32 panelBg  = IM_COL32(10, 18, 24, static_cast<int>(232.0f * g_HudAlpha));
-    ImU32 trackBg  = IM_COL32(18, 30, 40, static_cast<int>(235.0f * g_HudAlpha));
-    ImU32 rimCol   = IM_COL32(52, 211, 153, static_cast<int>(185.0f * g_HudAlpha));
-    ImU32 steelCol = IM_COL32(148, 175, 192, static_cast<int>(190.0f * g_HudAlpha));
 
-    // 1. ตราหกเหลี่ยมด้านซ้าย ("VF")
-    float hexR  = 23.0f * s;
-    float hexCx = padX + hexR;
-    float hexCy = baseY + totalH * 0.5f;
-    ImVec2 hexPts[6];
-    for (int i = 0; i < 6; ++i)
+    if (g_HudBgTexture)
     {
-        float ang = (60.0f * i - 30.0f) * (3.14159265f / 180.0f);
-        hexPts[i] = ImVec2(hexCx + cosf(ang) * hexR, hexCy + sinf(ang) * hexR);
+        dl->AddImage((ImTextureID)(intptr_t)g_HudBgTexture,
+            ImVec2(hudX, hudY), ImVec2(hudX + hudW, hudY + hudH),
+            ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
     }
-    dl->AddConvexPolyFilled(hexPts, 6, panelBg);
-    dl->AddPolyline(hexPts, 6, rimCol, ImDrawFlags_Closed, 2.0f * s);
-    ImVec2 vfSz = ImGui::CalcTextSize("VF");
-    dl->AddText(ImGui::GetFont(), 15.0f * s,
-        ImVec2(hexCx - vfSz.x * 0.5f * (15.0f * s / ImGui::GetFontSize()), hexCy - (7.5f * s)),
-        IM_COL32(52, 211, 153, a255), "VF");
 
-    // 2. กรอบชื่อเซิร์ฟ + หลอดเลือด & เกราะแบบเฉียง
-    float barStartX = hexCx + hexR - (4.0f * s);
-    float barMaxW   = 152.0f * s;
-    float slant     = 8.0f * s;
-
-    // แถบหัวข้อ VANFESTA LEGACY
-    float titleH = 14.0f * s;
-    ImVec2 titleQuad[4] = {
-        ImVec2(barStartX, baseY + 2.0f * s),
-        ImVec2(barStartX + barMaxW - 6.0f * s, baseY + 2.0f * s),
-        ImVec2(barStartX + barMaxW - 6.0f * s - slant * 0.5f, baseY + 2.0f * s + titleH),
-        ImVec2(barStartX, baseY + 2.0f * s + titleH)
-    };
-    dl->AddConvexPolyFilled(titleQuad, 4, panelBg);
-    dl->AddPolyline(titleQuad, 4, steelCol, ImDrawFlags_Closed, 1.2f * s);
-    dl->AddText(ImGui::GetFont(), 10.5f * s,
-        ImVec2(barStartX + 8.0f * s, baseY + 3.5f * s),
-        IM_COL32(226, 232, 240, a255), "VANFESTA LEGACY");
-
-    auto drawSlantedBar = [&](float y, float h, float pct, ImU32 fillCol)
+    // วาดหลอดเฉียงทับลงในช่องราง (โปร่งแสงเล็กน้อยเพื่อให้เห็นเส้นแบ่งช่องของกรอบ)
+    auto drawSlotBar = [&](float topL, float topR, float topY, float botL, float botR, float botY, float pct, ImU32 col)
     {
         float frac = clamp01(pct / 100.0f);
-        ImVec2 bgQuad[4] = {
-            ImVec2(barStartX, y),
-            ImVec2(barStartX + barMaxW, y),
-            ImVec2(barStartX + barMaxW - slant, y + h),
-            ImVec2(barStartX, y + h)
+        if (frac <= 0.005f) return;
+        float curTopR = topL + (topR - topL) * frac;
+        float curBotR = botL + (botR - botL) * frac;
+        ImVec2 q[4] = {
+            pt(topL, topY),
+            pt(curTopR, topY),
+            pt(curBotR, botY),
+            pt(botL, botY)
         };
-        dl->AddConvexPolyFilled(bgQuad, 4, trackBg);
-
-        if (frac > 0.005f)
-        {
-            float fw = barMaxW * frac;
-            float fSlant = slant * frac;
-            ImVec2 fillQuad[4] = {
-                ImVec2(barStartX, y),
-                ImVec2(barStartX + fw, y),
-                ImVec2(barStartX + fw - fSlant, y + h),
-                ImVec2(barStartX, y + h)
-            };
-            dl->AddConvexPolyFilled(fillQuad, 4, fillCol);
-        }
-        dl->AddPolyline(bgQuad, 4, steelCol, ImDrawFlags_Closed, 1.3f * s);
+        dl->AddConvexPolyFilled(q, 4, col);
     };
 
-    float hpY  = baseY + 18.0f * s;
-    float hpH  = 11.5f * s;
-    float armY = baseY + 33.0f * s;
-    float armH = 7.5f  * s;
+    ImU32 hpCol = (g_HudSmoothHp < 25.0f)
+        ? IM_COL32(239, 68, 68, static_cast<int>(210.0f * g_HudAlpha))
+        : IM_COL32(68, 232, 130, static_cast<int>(195.0f * g_HudAlpha));
+    ImU32 armCol = IM_COL32(140, 225, 255, static_cast<int>(200.0f * g_HudAlpha));
 
-    ImU32 hpCol = (g_HudSmoothHp < 25.0f) ? IM_COL32(239, 68, 68, a255) : IM_COL32(234, 242, 42, a255);
-    ImU32 armCol = IM_COL32(235, 245, 255, a255);
-    drawSlantedBar(hpY, hpH, g_HudSmoothHp, hpCol);
-    drawSlantedBar(armY, armH, g_HudSmoothArm, armCol);
+    drawSlotBar(273.0f, 783.0f, 102.0f, 260.0f, 770.0f, 126.0f, g_HudSmoothHp, hpCol);
+    drawSlotBar(263.0f, 757.0f, 158.0f, 258.0f, 750.0f, 169.0f, g_HudSmoothArm, armCol);
 
-    // 3. ไอคอนสามเหลี่ยมอาหาร (ชี้ขึ้น) และน้ำ (ชี้ลง/ขึ้น) แบบ ImGui Vector แท้ 100%
-    auto drawTriangleMeter = [&](float cx, float y0, float y1, float halfW, float pct, ImU32 fillCol, bool pointUp, const char* tag)
+    // สามเหลี่ยมอาหาร (ชี้ขึ้น) และน้ำ (ชี้ลง) เติมจากล่างขึ้นบน โปร่งแสงให้เห็นไอคอนด้านใน
+    auto drawSlotTriangle = [&](float cx, float y0, float y1, float halfW, float pct, ImU32 col, bool pointUp)
     {
         float frac = clamp01(pct / 100.0f);
-        ImVec2 p0, p1, p2;
+        if (frac <= 0.005f) return;
+        float fillY = y1 - (y1 - y0) * frac;
         if (pointUp)
         {
-            p0 = ImVec2(cx, y0);
-            p1 = ImVec2(cx + halfW, y1);
-            p2 = ImVec2(cx - halfW, y1);
+            float hw = halfW * (1.0f - frac);
+            ImVec2 q[4] = {
+                pt(cx - hw, fillY),
+                pt(cx + hw, fillY),
+                pt(cx + halfW, y1),
+                pt(cx - halfW, y1)
+            };
+            dl->AddConvexPolyFilled(q, 4, col);
         }
         else
         {
-            p0 = ImVec2(cx - halfW, y0);
-            p1 = ImVec2(cx + halfW, y0);
-            p2 = ImVec2(cx, y1);
+            float hw = halfW * frac;
+            dl->AddTriangleFilled(
+                pt(cx - hw, fillY),
+                pt(cx + hw, fillY),
+                pt(cx, y1),
+                col);
         }
-        dl->AddTriangleFilled(p0, p1, p2, panelBg);
-
-        if (frac > 0.005f)
-        {
-            if (pointUp)
-            {
-                float fillY = y1 - (y1 - y0) * frac;
-                float hw = halfW * (1.0f - frac);
-                ImVec2 q[4] = {
-                    ImVec2(cx - hw, fillY),
-                    ImVec2(cx + hw, fillY),
-                    ImVec2(cx + halfW, y1),
-                    ImVec2(cx - halfW, y1)
-                };
-                dl->AddConvexPolyFilled(q, 4, fillCol);
-            }
-            else
-            {
-                // สามเหลี่ยมชี้ลง เติมจากปลายแหลมด้านล่างขึ้นบน
-                float fillY = y1 - (y1 - y0) * frac;
-                float hw = halfW * frac;
-                dl->AddTriangleFilled(
-                    ImVec2(cx - hw, fillY),
-                    ImVec2(cx + hw, fillY),
-                    ImVec2(cx, y1),
-                    fillCol);
-            }
-        }
-
-        dl->AddTriangle(p0, p1, p2, steelCol, 1.8f * s);
-        float textY = pointUp ? (y1 - 14.0f * s) : (y0 + 3.0f * s);
-        ImVec2 tSz = ImGui::CalcTextSize(tag);
-        float fontS = 10.0f * s;
-        float scaleRatio = fontS / ImGui::GetFontSize();
-        dl->AddText(ImGui::GetFont(), fontS,
-            ImVec2(cx - tSz.x * 0.5f * scaleRatio, textY),
-            IM_COL32(255, 255, 255, a255), tag);
     };
 
-    float triY0 = baseY + 12.0f * s;
-    float triY1 = baseY + totalH - 2.0f * s;
-    float triHalfW = 19.0f * s;
-    float foodCx  = barStartX + barMaxW + 20.0f * s;
-    float waterCx = foodCx + 28.0f * s;
-
-    // อาหาร: สามเหลี่ยมชี้ขึ้น สีส้มทอง / น้ำ: สามเหลี่ยมชี้ลง สีฟ้าใส (สลับฟันปลาเหมือนต้นฉบับ)
-    drawTriangleMeter(foodCx,  triY0, triY1, triHalfW, g_HudSmoothFood,  IM_COL32(245, 158, 11, a255), true,  "F");
-    drawTriangleMeter(waterCx, triY0, triY1, triHalfW, g_HudSmoothWater, IM_COL32(14, 165, 233, a255), false, "W");
+    ImU32 foodCol  = IM_COL32(245, 165, 25, static_cast<int>(160.0f * g_HudAlpha));
+    ImU32 waterCol = IM_COL32(25, 175, 245, static_cast<int>(160.0f * g_HudAlpha));
+    drawSlotTriangle(834.0f, 104.0f, 170.0f, 39.0f, g_HudSmoothFood,  foodCol,  true);
+    drawSlotTriangle(924.0f,  98.0f, 168.0f, 39.0f, g_HudSmoothWater, waterCol, false);
 }
 
 static void RenderSpeedometerUI()
