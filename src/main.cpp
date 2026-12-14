@@ -48,6 +48,7 @@ static constexpr uint8_t ATM_C2S_DEPOSIT  = 1;
 static constexpr uint8_t ATM_C2S_WITHDRAW = 2;
 static constexpr uint8_t ATM_C2S_TRANSFER = 3;
 static constexpr uint8_t ATM_C2S_CLOSE    = 4;
+static constexpr uint8_t ATM_C2S_REQ_OPEN = 5;
 
 static constexpr uint8_t AUTH_S2C_OPEN     = 1;
 static constexpr uint8_t AUTH_S2C_CLOSE    = 2;
@@ -365,6 +366,15 @@ static void SendAtmClose()
     RakNet::BitStream bs;
     bs.Write(VF_ATM_PACKET_ID);
     bs.Write(ATM_C2S_CLOSE);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendAtmReqOpen()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_ATM_PACKET_ID);
+    bs.Write(ATM_C2S_REQ_OPEN);
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
@@ -2255,7 +2265,7 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return TRUE;
         }
 
-        if (wParam == 'N' && !g_InvOpen)
+        if (wParam == 'N' && !g_InvOpen && !g_AtmOpen)
         {
             if (g_ShopOpen)
             {
@@ -2266,6 +2276,20 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             else if (g_ServerAck)
             {
                 SendShopReqOpen();
+            }
+        }
+
+        if (wParam == 'Y' && !g_InvOpen && !g_ShopOpen)
+        {
+            if (g_AtmOpen)
+            {
+                g_AtmOpen = false;
+                SendAtmClose();
+                return TRUE;
+            }
+            else if (g_ServerAck)
+            {
+                SendAtmReqOpen();
             }
         }
     }
