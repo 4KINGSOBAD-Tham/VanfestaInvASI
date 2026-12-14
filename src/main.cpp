@@ -43,6 +43,14 @@ static constexpr uint8_t VF_PROMPT_PACKET_ID = 226;
 static constexpr uint8_t VF_GARAGE_PACKET_ID = 227;
 static constexpr uint8_t VF_DEALER_PACKET_ID = 228;
 static constexpr uint8_t VF_NOTIFY_PACKET_ID = 229;
+static constexpr uint8_t VF_GACHA_PACKET_ID  = 230;
+
+static constexpr uint8_t GACHA_S2C_OPEN      = 1;
+static constexpr uint8_t GACHA_S2C_RESULT    = 2;
+static constexpr uint8_t GACHA_S2C_CLOSE     = 3;
+static constexpr uint8_t GACHA_C2S_REQ_OPEN  = 1;
+static constexpr uint8_t GACHA_C2S_SPIN      = 2;
+static constexpr uint8_t GACHA_C2S_CLOSE     = 3;
 
 static constexpr uint8_t DEALER_S2C_OPEN     = 1;
 static constexpr uint8_t DEALER_S2C_CLOSE    = 2;
@@ -174,6 +182,7 @@ static IDirect3DTexture9* g_AuthBgTexture = nullptr;
 static IDirect3DTexture9* g_AtmBgTexture  = nullptr;
 static IDirect3DTexture9* g_GarageBgTexture = nullptr;
 static IDirect3DTexture9* g_DealerBgTexture = nullptr;
+static IDirect3DTexture9* g_GachaBgTexture  = nullptr;
 static IDirect3DTexture9* g_HudBgTexture       = nullptr;
 static IDirect3DTexture9* g_HudFoodIconTex     = nullptr;
 static IDirect3DTexture9* g_HudWaterIconTex    = nullptr;
@@ -292,7 +301,46 @@ struct NotifyToast {
 };
 static std::vector<NotifyToast> g_NotifyToasts;
 
-static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen; }
+struct GachaPrizeEntry {
+    uint8_t     type    = 0;
+    int32_t     val     = 0;
+    int32_t     qty     = 1;
+    uint8_t     rarity  = 0;
+    uint16_t    pct10   = 0;
+    std::string label;
+    std::string iconFile;
+};
+struct GachaParticle {
+    float x = 0.0f, y = 0.0f;
+    float vx = 0.0f, vy = 0.0f;
+    float life = 0.0f, maxLife = 1.0f;
+    float size = 3.0f;
+    uint8_t rarity = 0;
+};
+struct GachaState {
+    int32_t     gachaId      = 0;
+    int32_t     costCash     = 0;
+    int32_t     ticketItemId = 0;
+    int32_t     playerCash   = 0;
+    int32_t     playerTickets = 0;
+    std::string gachaName    = "Vanfesta Gacha";
+    std::vector<GachaPrizeEntry> prizes;
+};
+static bool        g_GachaOpen      = false;
+static GachaState  g_Gacha{};
+static int         g_GachaSessionId = 1;
+static float       g_GachaAnim      = 0.0f;
+static bool        g_GachaSpinning  = false;
+static bool        g_GachaWaiting   = false;
+static float       g_GachaSpinTime  = 0.0f;
+static const float GACHA_SPIN_DUR   = 4.0f;
+static int         g_GachaWinIdx    = 0;
+static std::vector<int> g_GachaReel;
+static std::string g_GachaResultMsg;
+static float       g_GachaFxTimer   = -1.0f;
+static std::vector<GachaParticle> g_GachaParticles;
+
+static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen || g_GachaOpen; }
 
 // Hook Typedefs
 using EndScene_t       = HRESULT(APIENTRY*)(IDirect3DDevice9*);
@@ -516,6 +564,35 @@ static void SendDealerClose()
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
+static void SendGachaReqOpen()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_GACHA_PACKET_ID);
+    bs.Write(GACHA_C2S_REQ_OPEN);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendGachaSpin(int32_t gachaId, uint8_t useTicket)
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_GACHA_PACKET_ID);
+    bs.Write(GACHA_C2S_SPIN);
+    bs.Write(gachaId);
+    bs.Write(useTicket);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendGachaClose()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_GACHA_PACKET_ID);
+    bs.Write(GACHA_C2S_CLOSE);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
 static bool IsSampTyping()
 {
     uintptr_t sampBase = reinterpret_cast<uintptr_t>(GetModuleHandleA("samp.dll"));
@@ -615,6 +692,10 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     if (!g_DealerBgTexture)
     {
         g_DealerBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\dealership_bg.png");
+    }
+    if (!g_GachaBgTexture)
+    {
+        g_GachaBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\gacha_bg.png");
     }
     if (!g_HudBgTexture)
     {
@@ -2464,6 +2545,325 @@ static void RenderDealerUI()
     ImGui::PopID();
 }
 
+static ImU32 GetRarityColor(uint8_t rarity, int alpha = 255)
+{
+    if (rarity == 1) return IM_COL32(168, 85, 247, alpha);
+    if (rarity == 2) return IM_COL32(250, 204, 21, alpha);
+    if (rarity == 3) return IM_COL32(248, 113, 113, alpha);
+    return IM_COL32(52, 211, 153, alpha);
+}
+
+static IDirect3DTexture9* LoadGachaPrizeIcon(const std::string& iconFile)
+{
+    if (iconFile.empty()) return nullptr;
+    if (iconFile.find('\\') != std::string::npos || iconFile.find('/') != std::string::npos)
+    {
+        return GetOrLoadIcon("VanfestaInv\\icons\\" + iconFile);
+    }
+    return GetOrLoadIcon(iconFile);
+}
+
+static void SpawnGachaBurst(float cx, float cy, uint8_t rarity)
+{
+    g_GachaParticles.clear();
+    for (int i = 0; i < 36; ++i)
+    {
+        float ang = (6.283185f * static_cast<float>(i)) / 36.0f + static_cast<float>((i % 3) - 1) * 0.08f;
+        float spd = 120.0f + static_cast<float>((i * 53) % 190);
+        GachaParticle pt{};
+        pt.x = cx;
+        pt.y = cy;
+        pt.vx = cosf(ang) * spd;
+        pt.vy = sinf(ang) * spd;
+        pt.life = 0.0f;
+        pt.maxLife = 0.65f + static_cast<float>((i * 17) % 45) / 100.0f;
+        pt.size = 3.0f + static_cast<float>(i % 4);
+        pt.rarity = rarity;
+        g_GachaParticles.push_back(pt);
+    }
+    g_GachaFxTimer = 0.0f;
+}
+
+static void RenderGachaUI()
+{
+    if (!g_GachaOpen) return;
+
+    GachaState gcCopy{};
+    {
+        std::lock_guard<std::mutex> lk(g_InvMutex);
+        gcCopy = g_Gacha;
+    }
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    g_GachaAnim += (1.0f - g_GachaAnim) * (std::min)(1.0f, dt * 13.0f);
+    if (g_GachaAnim > 0.995f) g_GachaAnim = 1.0f;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImVec2 center = vp->GetCenter();
+
+    float baseW = vp->Size.x * 0.58f;
+    if (baseW < 640.0f) baseW = 640.0f;
+    if (baseW > 860.0f) baseW = 860.0f;
+    float w = baseW * (0.94f + 0.06f * g_GachaAnim);
+    float h = w * (640.0f / 1100.0f);
+
+    ImVec2 winPos(center.x - w * 0.5f, center.y - h * 0.5f);
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar
+                           | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
+
+    ImGui::PushID(g_GachaSessionId + 60000);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_GachaAnim);
+    if (ImGui::Begin("##VanfestaGacha", nullptr, flags))
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p0 = winPos;
+        ImVec2 p1(p0.x + w, p0.y + h);
+        int a255 = static_cast<int>(255.0f * g_GachaAnim);
+
+        if (g_GachaBgTexture)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)g_GachaBgTexture, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
+        }
+        else
+        {
+            dl->AddRectFilled(p0, p1, IM_COL32(10, 16, 24, static_cast<int>(242 * g_GachaAnim)), 16.0f);
+            dl->AddRect(p0, p1, IM_COL32(168, 85, 247, static_cast<int>(200 * g_GachaAnim)), 16.0f, 0, 2.0f);
+        }
+
+        // Header
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (146.0f / 1100.0f), p0.y + h * (42.0f / 640.0f)));
+        ImGui::BeginGroup();
+        ImGui::SetWindowFontScale(1.22f);
+        ImGui::TextColored(ImVec4(0.66f, 0.33f, 0.97f, 1.0f), "VANFESTA GACHA");
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::TextDisabled("%s  |  เงินสด: $%d  |  ตั๋วกาชา: %d ใบ",
+            gcCopy.gachaName.c_str(), gcCopy.playerCash, gcCopy.playerTickets);
+        ImGui::EndGroup();
+
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (1014.0f / 1100.0f), p0.y + h * (50.0f / 640.0f)));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.118f, 0.176f, 0.216f, 0.85f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.75f, 0.20f, 0.22f, 0.92f));
+        if (ImGui::Button("X", ImVec2(w * (40.0f / 1100.0f), h * (40.0f / 640.0f))))
+        {
+            g_GachaOpen = false;
+            g_GachaSpinning = false;
+            SendGachaClose();
+        }
+        ImGui::PopStyleColor(2);
+
+        // Upper Spin Reel Area
+        ImVec2 reel0(p0.x + w * (36.0f / 1100.0f), p0.y + h * (142.0f / 640.0f));
+        ImVec2 reel1(p0.x + w * (1064.0f / 1100.0f), p0.y + h * (330.0f / 640.0f));
+        float reelH = reel1.y - reel0.y;
+        float midX = (reel0.x + reel1.x) * 0.5f;
+        float midY = (reel0.y + reel1.y) * 0.5f;
+
+        float cardW = w * (118.0f / 1100.0f);
+        float cardH = reelH * 0.78f;
+        float cardGap = w * (10.0f / 1100.0f);
+        float stepX = cardW + cardGap;
+
+        dl->PushClipRect(reel0, reel1, true);
+        if (!gcCopy.prizes.empty() && !g_GachaReel.empty())
+        {
+            float targetOffset = 36.0f * stepX;
+            float curOffset = 0.0f;
+            if (g_GachaSpinning)
+            {
+                g_GachaSpinTime += dt;
+                float t = g_GachaSpinTime / GACHA_SPIN_DUR;
+                if (t >= 1.0f)
+                {
+                    t = 1.0f;
+                    g_GachaSpinning = false;
+                    uint8_t winRar = (g_GachaWinIdx >= 0 && g_GachaWinIdx < static_cast<int>(gcCopy.prizes.size()))
+                        ? gcCopy.prizes[g_GachaWinIdx].rarity : 0;
+                    SpawnGachaBurst(midX, midY, winRar);
+                }
+                float ease = 1.0f - powf(1.0f - t, 4.0f);
+                curOffset = targetOffset * ease;
+            }
+            else if (g_GachaFxTimer >= 0.0f)
+            {
+                curOffset = targetOffset;
+            }
+
+            for (int r = 0; r < static_cast<int>(g_GachaReel.size()); ++r)
+            {
+                float cx = midX + static_cast<float>(r) * stepX - curOffset;
+                if (cx + cardW < reel0.x - 20.0f || cx - cardW > reel1.x + 20.0f) continue;
+
+                int pIdx = g_GachaReel[r];
+                if (pIdx < 0 || pIdx >= static_cast<int>(gcCopy.prizes.size())) continue;
+                const auto& pr = gcCopy.prizes[pIdx];
+
+                float popScale = 1.0f;
+                if (!g_GachaSpinning && g_GachaFxTimer >= 0.0f && r == 36)
+                {
+                    float bt = (std::min)(1.0f, g_GachaFxTimer / 0.25f);
+                    popScale = 1.0f + 0.14f * sinf(bt * 3.14159f);
+                }
+
+                float cw = cardW * popScale;
+                float ch = cardH * popScale;
+                ImVec2 c0(cx - cw * 0.5f, midY - ch * 0.5f);
+                ImVec2 c1(cx + cw * 0.5f, midY + ch * 0.5f);
+
+                ImU32 rCol = GetRarityColor(pr.rarity, a255);
+                dl->AddRectFilled(c0, c1, IM_COL32(15, 24, 34, 230), 10.0f);
+                dl->AddRect(c0, c1, rCol, 10.0f, 0, (r == 36 && !g_GachaSpinning && g_GachaFxTimer >= 0.0f) ? 3.0f : 1.8f);
+
+                IDirect3DTexture9* tex = LoadGachaPrizeIcon(pr.iconFile);
+                if (tex)
+                {
+                    float ipad = cw * 0.20f;
+                    dl->AddImage((ImTextureID)(intptr_t)tex,
+                        ImVec2(c0.x + ipad, c0.y + ch * 0.12f),
+                        ImVec2(c1.x - ipad, c0.y + ch * 0.70f));
+                }
+                else
+                {
+                    dl->AddCircleFilled(ImVec2(cx, midY - ch * 0.10f), cw * 0.22f, rCol);
+                }
+
+                ImVec2 lSz = ImGui::CalcTextSize(pr.label.c_str());
+                float lx = (std::max)(c0.x + 4.0f, cx - lSz.x * 0.5f);
+                dl->AddText(ImVec2(lx, c1.y - ImGui::GetFontSize() - 6.0f), IM_COL32(241, 245, 249, a255), pr.label.c_str());
+            }
+        }
+        else if (!gcCopy.prizes.empty())
+        {
+            ImVec2 tSz = ImGui::CalcTextSize("กดปุ่มด้านล่างเพื่อเริ่มสุ่มกาชา!");
+            dl->AddText(ImVec2(midX - tSz.x * 0.5f, midY - tSz.y * 0.5f), IM_COL32(148, 163, 184, a255), "กดปุ่มด้านล่างเพื่อเริ่มสุ่มกาชา!");
+        }
+
+        // Center Laser Needle
+        dl->AddLine(ImVec2(midX, reel0.y + 4.0f), ImVec2(midX, reel1.y - 4.0f), IM_COL32(250, 204, 21, 220), 2.5f);
+        dl->AddTriangleFilled(ImVec2(midX - 8.0f, reel0.y + 2.0f), ImVec2(midX + 8.0f, reel0.y + 2.0f), ImVec2(midX, reel0.y + 14.0f), IM_COL32(250, 204, 21, 255));
+        dl->AddTriangleFilled(ImVec2(midX - 8.0f, reel1.y - 2.0f), ImVec2(midX + 8.0f, reel1.y - 2.0f), ImVec2(midX, reel1.y - 14.0f), IM_COL32(250, 204, 21, 255));
+
+        // Option 2: Shockwave Ring & Particle Burst
+        if (g_GachaFxTimer >= 0.0f && !g_GachaSpinning)
+        {
+            g_GachaFxTimer += dt;
+            if (g_GachaFxTimer < 0.85f)
+            {
+                float rt = g_GachaFxTimer / 0.85f;
+                float radius = 24.0f + rt * 150.0f;
+                int ra = static_cast<int>(220.0f * (1.0f - rt));
+                uint8_t winRar = (g_GachaWinIdx >= 0 && g_GachaWinIdx < static_cast<int>(gcCopy.prizes.size()))
+                    ? gcCopy.prizes[g_GachaWinIdx].rarity : 0;
+                dl->AddCircle(ImVec2(midX, midY), radius, GetRarityColor(winRar, ra), 48, 3.5f * (1.0f - rt * 0.6f));
+            }
+            for (auto it = g_GachaParticles.begin(); it != g_GachaParticles.end(); )
+            {
+                it->life += dt;
+                if (it->life >= it->maxLife)
+                {
+                    it = g_GachaParticles.erase(it);
+                    continue;
+                }
+                it->x += it->vx * dt;
+                it->y += it->vy * dt;
+                it->vy += 180.0f * dt;
+                int pa = static_cast<int>(255.0f * (1.0f - it->life / it->maxLife));
+                dl->AddCircleFilled(ImVec2(it->x, it->y), it->size, GetRarityColor(it->rarity, pa));
+                ++it;
+            }
+        }
+        dl->PopClipRect();
+
+        // Lower Prize Pool Showcase
+        ImVec2 poolPos(p0.x + w * (44.0f / 1100.0f), p0.y + h * (360.0f / 640.0f));
+        ImVec2 poolSz(w * (1012.0f / 1100.0f), h * (164.0f / 640.0f));
+        ImGui::SetCursorScreenPos(poolPos);
+        ImGui::BeginChild("##GachaPool", poolSz, false, ImGuiWindowFlags_NoBackground);
+        float pCardW = (poolSz.x - 16.0f - 7.0f * 8.0f) / 6.0f;
+        float pCardH = poolSz.y - 14.0f;
+        for (int i = 0; i < static_cast<int>(gcCopy.prizes.size()); ++i)
+        {
+            if (i > 0 && (i % 6) != 0) ImGui::SameLine(0.0f, 8.0f);
+            const auto& pr = gcCopy.prizes[i];
+            ImVec2 c0 = ImGui::GetCursorScreenPos();
+            ImVec2 c1(c0.x + pCardW, c0.y + pCardH);
+            ImGui::Dummy(ImVec2(pCardW, pCardH));
+            ImDrawList* pdl = ImGui::GetWindowDrawList();
+            pdl->AddRectFilled(c0, c1, IM_COL32(15, 24, 34, 210), 8.0f);
+            pdl->AddRect(c0, c1, GetRarityColor(pr.rarity, 210), 8.0f, 0, 1.5f);
+
+            IDirect3DTexture9* tex = LoadGachaPrizeIcon(pr.iconFile);
+            if (tex)
+            {
+                float pad = pCardW * 0.24f;
+                pdl->AddImage((ImTextureID)(intptr_t)tex, ImVec2(c0.x + pad, c0.y + 10.0f), ImVec2(c1.x - pad, c0.y + pCardH * 0.62f));
+            }
+            char pctBuf[24];
+            snprintf(pctBuf, sizeof(pctBuf), "%.1f%%", static_cast<float>(pr.pct10) / 10.0f);
+            pdl->AddText(ImVec2(c0.x + 6.0f, c0.y + 4.0f), GetRarityColor(pr.rarity, 255), pctBuf);
+            pdl->AddText(ImVec2(c0.x + 6.0f, c1.y - ImGui::GetFontSize() - 4.0f), IM_COL32(235, 245, 250, 255), pr.label.c_str());
+        }
+        ImGui::EndChild();
+
+        // Bottom Action Bar
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + w * (36.0f / 1100.0f), p0.y + h * (548.0f / 640.0f)));
+        if (g_GachaSpinning)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.90f, 0.60f, 0.10f, 0.95f));
+            if (ImGui::Button("ข้ามอนิเมชัน (Skip)", ImVec2(w * (240.0f / 1100.0f), 42.0f)))
+            {
+                g_GachaSpinTime = GACHA_SPIN_DUR;
+            }
+            ImGui::PopStyleColor();
+        }
+        else
+        {
+            bool busy = g_GachaWaiting;
+            if (busy) ImGui::BeginDisabled();
+            if (gcCopy.costCash > 0)
+            {
+                char btnCash[64];
+                snprintf(btnCash, sizeof(btnCash), "สุ่มด้วยเงินสด ($%d)", gcCopy.costCash);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.063f, 0.725f, 0.506f, 0.96f));
+                if (ImGui::Button(btnCash, ImVec2(w * (260.0f / 1100.0f), 42.0f)))
+                {
+                    g_GachaWaiting = true;
+                    g_GachaResultMsg.clear();
+                    g_GachaFxTimer = -1.0f;
+                    SendGachaSpin(gcCopy.gachaId, 0);
+                }
+                ImGui::PopStyleColor();
+                ImGui::SameLine();
+            }
+            if (gcCopy.ticketItemId > 0)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.25f, 0.85f, 0.96f));
+                if (ImGui::Button("สุ่มด้วยตั๋วกาชา (1 ใบ)", ImVec2(w * (240.0f / 1100.0f), 42.0f)))
+                {
+                    g_GachaWaiting = true;
+                    g_GachaResultMsg.clear();
+                    g_GachaFxTimer = -1.0f;
+                    SendGachaSpin(gcCopy.gachaId, 1);
+                }
+                ImGui::PopStyleColor();
+                ImGui::SameLine();
+            }
+            if (busy) ImGui::EndDisabled();
+
+            if (!g_GachaResultMsg.empty() && g_GachaFxTimer >= 0.0f)
+            {
+                ImGui::TextColored(ImVec4(0.98f, 0.80f, 0.08f, 1.0f), "  %s", g_GachaResultMsg.c_str());
+            }
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopID();
+}
+
 static void RenderNotifyUI()
 {
     std::vector<NotifyToast> snapshot;
@@ -2958,6 +3358,86 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_GACHA_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, subId = 0;
+            bs.Read(dummyPid);
+            bs.Read(subId);
+
+            auto readStr8 = [&bs]() -> std::string {
+                uint8_t len = 0;
+                if (!bs.Read(len) || len == 0) return "";
+                std::string out(len, '\0');
+                bs.Read(&out[0], len);
+                return out;
+            };
+
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            if (subId == GACHA_S2C_OPEN)
+            {
+                bs.Read(g_Gacha.gachaId);
+                bs.Read(g_Gacha.costCash);
+                bs.Read(g_Gacha.ticketItemId);
+                bs.Read(g_Gacha.playerCash);
+                bs.Read(g_Gacha.playerTickets);
+                g_Gacha.gachaName = readStr8();
+                uint16_t count = 0;
+                bs.Read(count);
+                g_Gacha.prizes.clear();
+                for (uint16_t k = 0; k < count; ++k)
+                {
+                    GachaPrizeEntry e{};
+                    if (!bs.Read(e.type) || !bs.Read(e.val) || !bs.Read(e.qty) || !bs.Read(e.rarity) || !bs.Read(e.pct10))
+                        break;
+                    e.label = readStr8();
+                    e.iconFile = readStr8();
+                    g_Gacha.prizes.push_back(e);
+                }
+                g_GachaReel.clear();
+                g_GachaResultMsg.clear();
+                g_GachaSpinning = false;
+                g_GachaWaiting = false;
+                g_GachaFxTimer = -1.0f;
+                g_GachaParticles.clear();
+                g_GachaSessionId++;
+                g_GachaAnim = 0.0f;
+                g_GachaOpen = true;
+            }
+            else if (subId == GACHA_S2C_RESULT)
+            {
+                uint8_t ok = 0;
+                uint16_t winIdx = 0;
+                bs.Read(ok);
+                bs.Read(winIdx);
+                bs.Read(g_Gacha.playerCash);
+                bs.Read(g_Gacha.playerTickets);
+                g_GachaResultMsg = readStr8();
+                g_GachaWaiting = false;
+
+                if (ok && !g_Gacha.prizes.empty())
+                {
+                    g_GachaWinIdx = (winIdx < g_Gacha.prizes.size()) ? static_cast<int>(winIdx) : 0;
+                    g_GachaReel.clear();
+                    int nPrizes = static_cast<int>(g_Gacha.prizes.size());
+                    for (int r = 0; r < 44; ++r)
+                    {
+                        if (r == 36) g_GachaReel.push_back(g_GachaWinIdx);
+                        else g_GachaReel.push_back((r * 7 + g_GachaSessionId) % nPrizes);
+                    }
+                    g_GachaSpinTime = 0.0f;
+                    g_GachaFxTimer = -1.0f;
+                    g_GachaSpinning = true;
+                }
+            }
+            else if (subId == GACHA_S2C_CLOSE)
+            {
+                g_GachaOpen = false;
+                g_GachaSpinning = false;
+            }
+            return false;
+        }
+
         if (pid == VF_NOTIFY_PACKET_ID && p->length >= 4)
         {
             RakNet::BitStream bs(p->data, p->length, false);
@@ -3106,11 +3586,21 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 SendDealerClose();
                 return TRUE;
             }
+            else if (g_GachaOpen)
+            {
+                if (!g_GachaSpinning)
+                {
+                    g_GachaOpen = false;
+                    SendGachaClose();
+                }
+                return TRUE;
+            }
             else if (g_ServerAck)
             {
                 SendShopReqOpen();
                 SendGarageReqOpen();
                 SendDealerReqOpen();
+                SendGachaReqOpen();
                 if (g_Prompt.active) return TRUE;
             }
         }
@@ -3150,6 +3640,7 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (g_AtmOpen)    { g_AtmOpen = false; SendAtmClose(); }
             if (g_GarageOpen) { g_GarageOpen = false; SendGarageClose(); }
             if (g_DealerOpen) { g_DealerOpen = false; SendDealerClose(); }
+            if (g_GachaOpen && !g_GachaSpinning) { g_GachaOpen = false; SendGachaClose(); }
             return TRUE;
         }
 
@@ -3456,6 +3947,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 RenderAtmUI();
                 RenderGarageUI();
                 RenderDealerUI();
+                RenderGachaUI();
                 RenderNotifyUI();
 
                 ImGui::EndFrame();
