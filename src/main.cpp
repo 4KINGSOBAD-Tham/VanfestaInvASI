@@ -418,6 +418,7 @@ struct JobTypeEntry
     int32_t id = 0;
     std::string name;
     int32_t itemId = 0;
+    std::string itemName;
     int32_t minQty = 1;
     int32_t maxQty = 2;
     int32_t durSec = 5;
@@ -440,6 +441,7 @@ static std::vector<JobParticle> g_JobParticles;
 static bool         g_JobAdminOpen        = false;
 static std::vector<JobTypeEntry> g_JobAdminList;
 static char         g_JobNewName[48]      = "";
+static char         g_JobNewItemName[48]  = "";
 static int          g_JobNewItemId        = 5;
 static int          g_JobNewMinQ          = 1;
 static int          g_JobNewMaxQ          = 2;
@@ -753,16 +755,19 @@ static void SendJobCancel()
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
-static void SendJobAdminCreate(const char* name, int32_t itemId, int32_t minQ, int32_t maxQ, int32_t durSec, int32_t objModel, uint8_t isIll, int32_t sellPrice)
+static void SendJobAdminCreate(const char* name, int32_t itemId, const char* newItemName, int32_t minQ, int32_t maxQ, int32_t durSec, int32_t objModel, uint8_t isIll, int32_t sellPrice)
 {
     if (!g_RakHookReady) return;
     uint8_t len = static_cast<uint8_t>((std::min)(strlen(name), size_t(47)));
+    uint8_t ilen = static_cast<uint8_t>((std::min)(strlen(newItemName), size_t(47)));
     RakNet::BitStream bs;
     bs.Write(VF_JOB_PACKET_ID);
     bs.Write(JOB_C2S_ADMIN_CREATE);
     bs.Write(len);
     if (len > 0) bs.Write(name, len);
     bs.Write(itemId);
+    bs.Write(ilen);
+    if (ilen > 0) bs.Write(newItemName, ilen);
     bs.Write(minQ);
     bs.Write(maxQ);
     bs.Write(durSec);
@@ -3688,8 +3693,8 @@ static void RenderJobAdminUI()
         {
             ImGui::PushID(j.id);
             ImGui::Text("[%d] %s %s", j.id, j.name.c_str(), j.isIllegal ? "[เถื่อน]" : "[ขาว]");
-            ImGui::TextDisabled("Item:%d | %d-%dชิ้น | %ds | Obj:%d | ขาย:$%d | จุด:%d",
-                j.itemId, j.minQty, j.maxQty, j.durSec, j.objModel, j.sellPrice, j.nodeCount);
+            ImGui::TextDisabled("ได้: %s (#%d) | %d-%dชิ้น | %ds | Obj:%d | ขาย:$%d | จุด:%d",
+                j.itemName.c_str(), j.itemId, j.minQty, j.maxQty, j.durSec, j.objModel, j.sellPrice, j.nodeCount);
             if (ImGui::Button("วางจุดเก็บ (ปรับพอดีพื้น)", ImVec2(210.0f, 26.0f)))
             {
                 g_JobAdminOpen = false;
@@ -3710,7 +3715,19 @@ static void RenderJobAdminUI()
         ImGui::NextColumn();
         ImGui::TextColored(ImVec4(0.98f, 0.80f, 0.08f, 1.0f), "สร้างงานใหม่ + เลือก Object Model");
         ImGui::InputTextWithHint("ชื่องาน", "เช่น เก็บเห็ด / ขุดทอง...", g_JobNewName, sizeof(g_JobNewName));
-        ImGui::InputInt("Item ID (5-10)", &g_JobNewItemId);
+        ImGui::InputTextWithHint("ชื่อไอเท็มใหม่", "พิมพ์ชื่อไอเท็มใหม่ (หรือเว้นว่างถ้าเลือกด้านล่าง)", g_JobNewItemName, sizeof(g_JobNewItemName));
+        ImGui::InputInt("หรือใช้ Item ID เดิม", &g_JobNewItemId);
+        if (ImGui::Button("5:ปูน"))   { g_JobNewItemId = 5;  g_JobNewItemName[0] = '\0'; }
+        ImGui::SameLine();
+        if (ImGui::Button("6:สายไฟ")) { g_JobNewItemId = 6;  g_JobNewItemName[0] = '\0'; }
+        ImGui::SameLine();
+        if (ImGui::Button("7:กัญชา")) { g_JobNewItemId = 7;  g_JobNewItemName[0] = '\0'; }
+        ImGui::SameLine();
+        if (ImGui::Button("8:ส้ม"))   { g_JobNewItemId = 8;  g_JobNewItemName[0] = '\0'; }
+        ImGui::SameLine();
+        if (ImGui::Button("9:ปลา"))   { g_JobNewItemId = 9;  g_JobNewItemName[0] = '\0'; }
+        ImGui::SameLine();
+        if (ImGui::Button("10:แร่"))  { g_JobNewItemId = 10; g_JobNewItemName[0] = '\0'; }
         ImGui::InputInt("จำนวนต่ำสุด", &g_JobNewMinQ);
         ImGui::InputInt("จำนวนสูงสุด", &g_JobNewMaxQ);
         ImGui::InputInt("เวลาเก็บ (วินาที)", &g_JobNewDurSec);
@@ -3734,9 +3751,10 @@ static void RenderJobAdminUI()
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.06f, 0.55f, 0.42f, 1.0f));
         if (ImGui::Button("บันทึก & สร้างงานใหม่", ImVec2(-1, 36.0f)))
         {
-            SendJobAdminCreate(g_JobNewName, g_JobNewItemId, g_JobNewMinQ, g_JobNewMaxQ,
+            SendJobAdminCreate(g_JobNewName, g_JobNewItemId, g_JobNewItemName, g_JobNewMinQ, g_JobNewMaxQ,
                 g_JobNewDurSec, g_JobNewObjModel, g_JobNewIllegal ? 1 : 0, g_JobNewSellPrice);
             g_JobNewName[0] = '\0';
+            g_JobNewItemName[0] = '\0';
         }
         ImGui::PopStyleColor();
         ImGui::TextDisabled("Tip: ใช้ /addsellpoint 0 (ขาว) หรือ 1 (มืด) เพื่อวางจุดขาย");
@@ -4386,7 +4404,9 @@ static void InitRakHookIfReady()
                     JobTypeEntry e{};
                     if (!bs.Read(e.id)) break;
                     e.name = readStr8();
-                    if (!bs.Read(e.itemId) || !bs.Read(e.minQty) || !bs.Read(e.maxQty) ||
+                    if (!bs.Read(e.itemId)) break;
+                    e.itemName = readStr8();
+                    if (!bs.Read(e.minQty) || !bs.Read(e.maxQty) ||
                         !bs.Read(e.durSec) || !bs.Read(e.objModel) || !bs.Read(e.isIllegal) ||
                         !bs.Read(e.sellPrice) || !bs.Read(e.nodeCount)) break;
                     g_JobAdminList.push_back(e);
