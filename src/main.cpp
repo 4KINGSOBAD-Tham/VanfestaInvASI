@@ -45,6 +45,18 @@ static constexpr uint8_t VF_DEALER_PACKET_ID = 228;
 static constexpr uint8_t VF_NOTIFY_PACKET_ID = 229;
 static constexpr uint8_t VF_GACHA_PACKET_ID   = 230;
 static constexpr uint8_t VF_FACTION_PACKET_ID = 231;
+static constexpr uint8_t VF_JOB_PACKET_ID     = 232;
+
+static constexpr uint8_t JOB_S2C_START        = 1;
+static constexpr uint8_t JOB_S2C_STOP         = 2;
+static constexpr uint8_t JOB_S2C_COMPLETE     = 3;
+static constexpr uint8_t JOB_S2C_ADMIN_UI     = 4;
+static constexpr uint8_t JOB_C2S_START        = 1;
+static constexpr uint8_t JOB_C2S_CANCEL       = 2;
+static constexpr uint8_t JOB_C2S_ADMIN_CREATE = 3;
+static constexpr uint8_t JOB_C2S_ADMIN_PLACE  = 4;
+static constexpr uint8_t JOB_C2S_ADMIN_DELJOB = 5;
+static constexpr uint8_t JOB_C2S_ADMIN_CLOSE  = 6;
 
 static constexpr uint8_t FACTION_S2C_OPEN     = 1;
 static constexpr uint8_t FACTION_S2C_SEARCH   = 2;
@@ -395,7 +407,48 @@ static int          g_CrimeWeed           = 0;
 static int          g_CrimeExtraMin       = 0;
 static int          g_CrimeBailMin        = 0;
 
-static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen || g_GachaOpen || g_FactionOpen; }
+struct JobParticle
+{
+    float x, y, vx, vy, life, maxLife, size;
+    ImU32 col;
+};
+
+struct JobTypeEntry
+{
+    int32_t id = 0;
+    std::string name;
+    int32_t itemId = 0;
+    int32_t minQty = 1;
+    int32_t maxQty = 2;
+    int32_t durSec = 5;
+    int32_t objModel = 1271;
+    uint8_t isIllegal = 0;
+    int32_t sellPrice = 250;
+    int32_t nodeCount = 0;
+};
+
+static bool         g_JobWorking          = false;
+static uint32_t     g_JobStartMs          = 0;
+static uint32_t     g_JobDurMs            = 5000;
+static uint8_t      g_JobIsIllegal        = 0;
+static std::string  g_JobName             = "";
+static std::string  g_JobItemName         = "";
+static uint32_t     g_JobCompleteFlashEnd = 0;
+static std::string  g_JobCompleteMsg      = "";
+static std::vector<JobParticle> g_JobParticles;
+
+static bool         g_JobAdminOpen        = false;
+static std::vector<JobTypeEntry> g_JobAdminList;
+static char         g_JobNewName[48]      = "";
+static int          g_JobNewItemId        = 5;
+static int          g_JobNewMinQ          = 1;
+static int          g_JobNewMaxQ          = 2;
+static int          g_JobNewDurSec        = 5;
+static int          g_JobNewObjModel      = 1271;
+static bool         g_JobNewIllegal       = false;
+static int          g_JobNewSellPrice     = 300;
+
+static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen || g_GachaOpen || g_FactionOpen || g_JobAdminOpen; }
 
 // Hook Typedefs
 using EndScene_t       = HRESULT(APIENTRY*)(IDirect3DDevice9*);
@@ -679,6 +732,72 @@ static void SendFactionClose()
     RakNet::BitStream bs;
     bs.Write(VF_FACTION_PACKET_ID);
     bs.Write(FACTION_C2S_CLOSE);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendJobStart()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_JOB_PACKET_ID);
+    bs.Write(JOB_C2S_START);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendJobCancel()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_JOB_PACKET_ID);
+    bs.Write(JOB_C2S_CANCEL);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendJobAdminCreate(const char* name, int32_t itemId, int32_t minQ, int32_t maxQ, int32_t durSec, int32_t objModel, uint8_t isIll, int32_t sellPrice)
+{
+    if (!g_RakHookReady) return;
+    uint8_t len = static_cast<uint8_t>((std::min)(strlen(name), size_t(47)));
+    RakNet::BitStream bs;
+    bs.Write(VF_JOB_PACKET_ID);
+    bs.Write(JOB_C2S_ADMIN_CREATE);
+    bs.Write(len);
+    if (len > 0) bs.Write(name, len);
+    bs.Write(itemId);
+    bs.Write(minQ);
+    bs.Write(maxQ);
+    bs.Write(durSec);
+    bs.Write(objModel);
+    bs.Write(isIll);
+    bs.Write(sellPrice);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendJobAdminPlace(int32_t jobId)
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_JOB_PACKET_ID);
+    bs.Write(JOB_C2S_ADMIN_PLACE);
+    bs.Write(jobId);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendJobAdminDel(int32_t jobId)
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_JOB_PACKET_ID);
+    bs.Write(JOB_C2S_ADMIN_DELJOB);
+    bs.Write(jobId);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendJobAdminClose()
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_JOB_PACKET_ID);
+    bs.Write(JOB_C2S_ADMIN_CLOSE);
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
@@ -3382,6 +3501,255 @@ static void RenderNotifyUI()
     }
 }
 
+static void RenderJobProgressUI()
+{
+    uint32_t nowMs = GetTickCount();
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    float t = static_cast<float>(nowMs) * 0.001f;
+
+    bool showFlash = (!g_JobWorking && nowMs < g_JobCompleteFlashEnd);
+    if (!g_JobWorking && !showFlash && g_JobParticles.empty()) return;
+
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    float cardW = 460.0f;
+    float cardH = 84.0f;
+    float cx = io.DisplaySize.x * 0.5f;
+    float cy = io.DisplaySize.y * 0.78f;
+    ImVec2 p0(cx - cardW * 0.5f, cy - cardH * 0.5f);
+    ImVec2 p1(cx + cardW * 0.5f, cy + cardH * 0.5f);
+
+    float progress = 1.0f;
+    float remSec = 0.0f;
+    if (g_JobWorking && g_JobDurMs > 0)
+    {
+        uint32_t elapsed = nowMs - g_JobStartMs;
+        progress = static_cast<float>(elapsed) / static_cast<float>(g_JobDurMs);
+        if (progress > 1.0f) progress = 1.0f;
+        if (progress < 0.0f) progress = 0.0f;
+        remSec = (g_JobDurMs > elapsed) ? static_cast<float>(g_JobDurMs - elapsed) * 0.001f : 0.0f;
+    }
+
+    float pulse = 0.65f + 0.35f * sinf(t * 6.0f);
+    ImU32 colMain = g_JobIsIllegal ? IM_COL32(255, 75, 92, 255) : IM_COL32(46, 229, 157, 255);
+    ImU32 colGlow = g_JobIsIllegal ? IM_COL32(255, 75, 92, static_cast<int>(65 * pulse)) : IM_COL32(46, 229, 157, static_cast<int>(65 * pulse));
+    ImU32 colAlt  = g_JobIsIllegal ? IM_COL32(251, 191, 36, 255) : IM_COL32(56, 189, 248, 255);
+
+    if (showFlash)
+    {
+        colMain = IM_COL32(52, 211, 153, 255);
+        colGlow = IM_COL32(52, 211, 153, 110);
+        colAlt  = IM_COL32(250, 204, 21, 255);
+    }
+
+    if (g_JobWorking || showFlash)
+    {
+        // Multi-layer pulsing neon aura
+        for (int g = 3; g >= 1; --g)
+        {
+            float pad = g * 4.5f;
+            dl->AddRectFilled(ImVec2(p0.x - pad, p0.y - pad), ImVec2(p1.x + pad, p1.y + pad),
+                (colGlow & 0x00FFFFFF) | (static_cast<ImU32>(18 * (4 - g) * pulse) << 24), 16.0f);
+        }
+
+        // Dark glassmorphic card + border
+        dl->AddRectFilled(p0, p1, IM_COL32(9, 14, 24, 232), 12.0f);
+        dl->AddRect(p0, p1, (colMain & 0x00FFFFFF) | (190u << 24), 12.0f, 0, 1.5f);
+
+        // Tech corner brackets
+        float bk = 12.0f;
+        dl->AddLine(ImVec2(p0.x + 2, p0.y + bk), ImVec2(p0.x + 2, p0.y + 2), colAlt, 2.5f);
+        dl->AddLine(ImVec2(p0.x + 2, p0.y + 2), ImVec2(p0.x + bk, p0.y + 2), colAlt, 2.5f);
+        dl->AddLine(ImVec2(p1.x - bk, p1.y - 2), ImVec2(p1.x - 2, p1.y - 2), colAlt, 2.5f);
+        dl->AddLine(ImVec2(p1.x - 2, p1.y - bk), ImVec2(p1.x - 2, p1.y - 2), colAlt, 2.5f);
+
+        // Left spinning radar / progress ring
+        ImVec2 ringC(p0.x + 40.0f, p0.y + cardH * 0.5f);
+        float ringR = 22.0f;
+        dl->AddCircle(ringC, ringR, IM_COL32(30, 41, 59, 220), 32, 4.0f);
+        float aStart = -1.570796f;
+        float aEnd = aStart + progress * 6.283185f;
+        dl->PathClear();
+        dl->PathArcTo(ringC, ringR, aStart, aEnd, 32);
+        dl->PathStroke(colMain, 0, 4.5f);
+
+        // Rotating inner radar sweep
+        float sweepA = t * 4.2f;
+        dl->AddCircle(ringC, ringR - 7.0f, IM_COL32(255, 255, 255, 35), 24, 1.0f);
+        dl->AddLine(ringC, ImVec2(ringC.x + cosf(sweepA) * (ringR - 6.0f), ringC.y + sinf(sweepA) * (ringR - 6.0f)), colAlt, 2.0f);
+
+        char pctBuf[16];
+        snprintf(pctBuf, sizeof(pctBuf), "%d%%", static_cast<int>(progress * 100.0f));
+        ImVec2 pctSz = ImGui::CalcTextSize(pctBuf);
+        dl->AddText(ImVec2(ringC.x - pctSz.x * 0.5f, ringC.y - pctSz.y * 0.5f), IM_COL32(255, 255, 255, 240), pctBuf);
+
+        // Header text
+        float bx0 = p0.x + 76.0f;
+        float bx1 = p1.x - 18.0f;
+        if (showFlash)
+        {
+            dl->AddText(ImVec2(bx0, p0.y + 14.0f), colMain, g_JobCompleteMsg.c_str());
+        }
+        else
+        {
+            dl->AddText(ImVec2(bx0, p0.y + 13.0f), IM_COL32(241, 245, 249, 255), g_JobName.c_str());
+            char timeBuf[48];
+            snprintf(timeBuf, sizeof(timeBuf), "%.1fs  |  [X] ยกเลิก", remSec);
+            ImVec2 tSz = ImGui::CalcTextSize(timeBuf);
+            dl->AddText(ImVec2(bx1 - tSz.x, p0.y + 13.0f), IM_COL32(148, 163, 184, 255), timeBuf);
+        }
+
+        // Energy Progress Bar
+        ImVec2 bar0(bx0, p0.y + 42.0f);
+        ImVec2 bar1(bx1, p0.y + 62.0f);
+        dl->AddRectFilled(bar0, bar1, IM_COL32(15, 23, 42, 235), 7.0f);
+        dl->AddRect(bar0, bar1, IM_COL32(51, 65, 85, 180), 7.0f);
+
+        float fillW = (bar1.x - bar0.x) * progress;
+        if (fillW > 4.0f)
+        {
+            ImVec2 f1(bar0.x + fillW, bar1.y);
+            dl->AddRectFilledMultiColor(bar0, f1, colMain, colAlt, colAlt, colMain);
+
+            // Animated diagonal shimmer wave inside bar
+            dl->PushClipRect(bar0, f1, true);
+            float waveX = bar0.x + fmodf(t * 220.0f, (bar1.x - bar0.x) + 120.0f) - 60.0f;
+            dl->AddQuadFilled(
+                ImVec2(waveX, bar0.y), ImVec2(waveX + 28.0f, bar0.y),
+                ImVec2(waveX + 10.0f, bar1.y), ImVec2(waveX - 18.0f, bar1.y),
+                IM_COL32(255, 255, 255, 75)
+            );
+            dl->PopClipRect();
+
+            // Glowing leading-edge tip
+            float tipX = f1.x;
+            float tipY = (bar0.y + bar1.y) * 0.5f;
+            dl->AddCircleFilled(ImVec2(tipX, tipY), 9.0f, (colAlt & 0x00FFFFFF) | (90u << 24));
+            dl->AddCircleFilled(ImVec2(tipX, tipY), 4.0f, IM_COL32(255, 255, 255, 235));
+
+            // Spawn rising sparks from tip
+            if (g_JobWorking && (rand() % 3 == 0))
+            {
+                JobParticle jp{};
+                jp.x = tipX + ((rand() % 7) - 3);
+                jp.y = tipY + ((rand() % 9) - 4);
+                jp.vx = -25.0f + static_cast<float>(rand() % 50);
+                jp.vy = -35.0f - static_cast<float>(rand() % 45);
+                jp.life = 0.0f;
+                jp.maxLife = 0.45f + static_cast<float>(rand() % 35) * 0.01f;
+                jp.size = 2.0f + static_cast<float>(rand() % 25) * 0.1f;
+                jp.col = (rand() % 2) ? colMain : colAlt;
+                g_JobParticles.push_back(jp);
+            }
+        }
+    }
+
+    // Update & draw particles
+    for (auto it = g_JobParticles.begin(); it != g_JobParticles.end(); )
+    {
+        it->life += dt;
+        if (it->life >= it->maxLife)
+        {
+            it = g_JobParticles.erase(it);
+            continue;
+        }
+        it->x += it->vx * dt;
+        it->y += it->vy * dt;
+        it->vy += 45.0f * dt;
+        float a = 1.0f - (it->life / it->maxLife);
+        ImU32 c = (it->col & 0x00FFFFFF) | (static_cast<ImU32>(255 * a) << 24);
+        dl->AddCircleFilled(ImVec2(it->x, it->y), it->size * a, c);
+        ++it;
+    }
+}
+
+static void RenderJobAdminUI()
+{
+    if (!g_JobAdminOpen) return;
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowSize(ImVec2(760.0f, 480.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f - 380.0f, io.DisplaySize.y * 0.5f - 240.0f), ImGuiCond_FirstUseEver);
+    bool open = g_JobAdminOpen;
+    if (ImGui::Begin("Dynamic Job Creator | Vanfesta Admin", &open, ImGuiWindowFlags_NoCollapse))
+    {
+        std::vector<JobTypeEntry> listCopy;
+        {
+            std::lock_guard<std::mutex> lk(g_InvMutex);
+            listCopy = g_JobAdminList;
+        }
+
+        ImGui::Columns(2, "JobAdminCols", true);
+        ImGui::SetColumnWidth(0, 390.0f);
+
+        ImGui::TextColored(ImVec4(0.20f, 0.85f, 0.62f, 1.0f), "รายการงานทั้งหมด (%d)", static_cast<int>(listCopy.size()));
+        ImGui::BeginChild("##JobListChild", ImVec2(0, -10), true);
+        for (const auto& j : listCopy)
+        {
+            ImGui::PushID(j.id);
+            ImGui::Text("[%d] %s %s", j.id, j.name.c_str(), j.isIllegal ? "[เถื่อน]" : "[ขาว]");
+            ImGui::TextDisabled("Item:%d | %d-%dชิ้น | %ds | Obj:%d | ขาย:$%d | จุด:%d",
+                j.itemId, j.minQty, j.maxQty, j.durSec, j.objModel, j.sellPrice, j.nodeCount);
+            if (ImGui::Button("วางจุดเก็บ (ปรับพอดีพื้น)", ImVec2(210.0f, 26.0f)))
+            {
+                g_JobAdminOpen = false;
+                SendJobAdminPlace(j.id);
+            }
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.20f, 0.22f, 1.0f));
+            if (ImGui::Button("ลบงาน", ImVec2(80.0f, 26.0f)))
+            {
+                SendJobAdminDel(j.id);
+            }
+            ImGui::PopStyleColor();
+            ImGui::Separator();
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+
+        ImGui::NextColumn();
+        ImGui::TextColored(ImVec4(0.98f, 0.80f, 0.08f, 1.0f), "สร้างงานใหม่ + เลือก Object Model");
+        ImGui::InputTextWithHint("ชื่องาน", "เช่น เก็บเห็ด / ขุดทอง...", g_JobNewName, sizeof(g_JobNewName));
+        ImGui::InputInt("Item ID (5-10)", &g_JobNewItemId);
+        ImGui::InputInt("จำนวนต่ำสุด", &g_JobNewMinQ);
+        ImGui::InputInt("จำนวนสูงสุด", &g_JobNewMaxQ);
+        ImGui::InputInt("เวลาเก็บ (วินาที)", &g_JobNewDurSec);
+        ImGui::InputInt("ราคาขาย ($)", &g_JobNewSellPrice);
+        ImGui::InputInt("Object Model ID", &g_JobNewObjModel);
+        ImGui::Checkbox("เป็นงานเถื่อน (สุ่มแจ้งตำรวจ)", &g_JobNewIllegal);
+
+        ImGui::TextDisabled("เลือก Model ยอดนิยม:");
+        if (ImGui::Button("1271 ลังปูน"))   g_JobNewObjModel = 1271;
+        ImGui::SameLine();
+        if (ImGui::Button("1213 กล่องไฟ")) g_JobNewObjModel = 1213;
+        ImGui::SameLine();
+        if (ImGui::Button("19473 กัญชา"))  g_JobNewObjModel = 19473;
+        if (ImGui::Button("19574 ต้นส้ม"))  g_JobNewObjModel = 19574;
+        ImGui::SameLine();
+        if (ImGui::Button("2936 แร่เหล็ก"))g_JobNewObjModel = 2936;
+        ImGui::SameLine();
+        if (ImGui::Button("1446 ลังไม้"))  g_JobNewObjModel = 1446;
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.06f, 0.55f, 0.42f, 1.0f));
+        if (ImGui::Button("บันทึก & สร้างงานใหม่", ImVec2(-1, 36.0f)))
+        {
+            SendJobAdminCreate(g_JobNewName, g_JobNewItemId, g_JobNewMinQ, g_JobNewMaxQ,
+                g_JobNewDurSec, g_JobNewObjModel, g_JobNewIllegal ? 1 : 0, g_JobNewSellPrice);
+            g_JobNewName[0] = '\0';
+        }
+        ImGui::PopStyleColor();
+        ImGui::TextDisabled("Tip: ใช้ /addsellpoint 0 (ขาว) หรือ 1 (มืด) เพื่อวางจุดขาย");
+        ImGui::Columns(1);
+    }
+    ImGui::End();
+    if (!open)
+    {
+        g_JobAdminOpen = false;
+        SendJobAdminClose();
+    }
+}
+
 // -------------------------------------------------------------------------
 // RakHook Setup
 // -------------------------------------------------------------------------
@@ -3941,6 +4309,93 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_JOB_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, subId = 0;
+            bs.Read(dummyPid);
+            bs.Read(subId);
+
+            auto readStr8 = [&bs]() -> std::string {
+                uint8_t len = 0;
+                if (!bs.Read(len) || len == 0) return "";
+                std::string out(len, '\0');
+                bs.Read(&out[0], len);
+                return out;
+            };
+
+            if (subId == JOB_S2C_START)
+            {
+                uint32_t durMs = 5000;
+                uint8_t isIll = 0;
+                bs.Read(durMs);
+                bs.Read(isIll);
+                std::string jn = readStr8();
+                std::string in = readStr8();
+                g_JobStartMs = GetTickCount();
+                g_JobDurMs = durMs;
+                g_JobIsIllegal = isIll;
+                g_JobName = jn;
+                g_JobItemName = in;
+                g_JobWorking = true;
+                g_JobCompleteFlashEnd = 0;
+            }
+            else if (subId == JOB_S2C_STOP)
+            {
+                g_JobWorking = false;
+            }
+            else if (subId == JOB_S2C_COMPLETE)
+            {
+                uint8_t qty = 1;
+                bs.Read(qty);
+                std::string in = readStr8();
+                g_JobWorking = false;
+                g_JobCompleteFlashEnd = GetTickCount() + 1400;
+                char msg[96];
+                snprintf(msg, sizeof(msg), "สำเร็จ! ได้รับ %s x%d", in.c_str(), qty);
+                g_JobCompleteMsg = msg;
+
+                // Burst 28 celebration particles
+                ImGuiIO& io = ImGui::GetIO();
+                float cx = io.DisplaySize.x * 0.5f;
+                float cy = io.DisplaySize.y * 0.78f;
+                for (int k = 0; k < 28; ++k)
+                {
+                    JobParticle jp{};
+                    float ang = (static_cast<float>(k) / 28.0f) * 6.283185f;
+                    float spd = 80.0f + static_cast<float>(rand() % 160);
+                    jp.x = cx + static_cast<float>((rand() % 180) - 90);
+                    jp.y = cy;
+                    jp.vx = cosf(ang) * spd;
+                    jp.vy = sinf(ang) * spd - 40.0f;
+                    jp.life = 0.0f;
+                    jp.maxLife = 0.75f + static_cast<float>(rand() % 30) * 0.01f;
+                    jp.size = 3.0f + static_cast<float>(rand() % 30) * 0.1f;
+                    jp.col = (k % 2) ? IM_COL32(52, 211, 153, 255) : IM_COL32(250, 204, 21, 255);
+                    g_JobParticles.push_back(jp);
+                }
+            }
+            else if (subId == JOB_S2C_ADMIN_UI)
+            {
+                uint8_t cnt = 0;
+                bs.Read(cnt);
+                std::lock_guard<std::mutex> lk(g_InvMutex);
+                g_JobAdminList.clear();
+                for (uint8_t k = 0; k < cnt; ++k)
+                {
+                    JobTypeEntry e{};
+                    if (!bs.Read(e.id)) break;
+                    e.name = readStr8();
+                    if (!bs.Read(e.itemId) || !bs.Read(e.minQty) || !bs.Read(e.maxQty) ||
+                        !bs.Read(e.durSec) || !bs.Read(e.objModel) || !bs.Read(e.isIllegal) ||
+                        !bs.Read(e.sellPrice) || !bs.Read(e.nodeCount)) break;
+                    g_JobAdminList.push_back(e);
+                }
+                g_JobAdminOpen = true;
+            }
+            return false;
+        }
+
         if (pid == VF_NOTIFY_PACKET_ID && p->length >= 4)
         {
             RakNet::BitStream bs(p->data, p->length, false);
@@ -4098,14 +4553,26 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 }
                 return TRUE;
             }
+            else if (g_JobWorking)
+            {
+                SendJobCancel();
+                return TRUE;
+            }
             else if (g_ServerAck)
             {
                 SendShopReqOpen();
                 SendGarageReqOpen();
                 SendDealerReqOpen();
                 SendGachaReqOpen();
+                SendJobStart();
                 if (g_Prompt.active) return TRUE;
             }
+        }
+
+        if (wParam == 'X' && g_JobWorking && !IsAnyUiOpen())
+        {
+            SendJobCancel();
+            return TRUE;
         }
 
         if (wParam == 'Y' && !g_InvOpen && !g_ShopOpen && !g_GarageOpen)
@@ -4467,6 +4934,8 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 RenderDealerUI();
                 RenderGachaUI();
                 RenderFactionUI();
+                RenderJobAdminUI();
+                RenderJobProgressUI();
                 RenderNotifyUI();
 
                 ImGui::EndFrame();
