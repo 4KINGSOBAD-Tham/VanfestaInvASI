@@ -202,6 +202,8 @@ static IDirect3DTexture9* g_FactionBgTexture = nullptr;
 static IDirect3DTexture9* g_HudBgTexture       = nullptr;
 static IDirect3DTexture9* g_HudFoodIconTex     = nullptr;
 static IDirect3DTexture9* g_HudWaterIconTex    = nullptr;
+static IDirect3DTexture9* g_JobBgTexture       = nullptr;
+static IDirect3DTexture9* g_JobLogoTexture     = nullptr;
 static ImFont* g_BigFont = nullptr;
 
 struct HudState {
@@ -841,6 +843,14 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     if (!g_HudWaterIconTex)
     {
         g_HudWaterIconTex = LoadPngTexture(device, "VanfestaInv\\icons\\hud_icon_water.png");
+    }
+    if (!g_JobBgTexture)
+    {
+        g_JobBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\job_bg.png");
+    }
+    if (!g_JobLogoTexture)
+    {
+        g_JobLogoTexture = LoadPngTexture(device, "VanfestaInv\\icons\\job_logo.png");
     }
 }
 
@@ -3434,10 +3444,10 @@ static void RenderJobProgressUI()
 
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    float cardW = 460.0f;
-    float cardH = 84.0f;
+    float cardW = 400.0f;
+    float cardH = 76.0f;
     float cx = io.DisplaySize.x * 0.5f;
-    float cy = io.DisplaySize.y * 0.78f;
+    float cy = io.DisplaySize.y * 0.80f;
     ImVec2 p0(cx - cardW * 0.5f, cy - cardH * 0.5f);
     ImVec2 p1(cx + cardW * 0.5f, cy + cardH * 0.5f);
 
@@ -3466,77 +3476,98 @@ static void RenderJobProgressUI()
 
     if (g_JobWorking || showFlash)
     {
-        for (int g = 3; g >= 1; --g)
+        // Soft outer neon aura
+        for (int g = 2; g >= 1; --g)
         {
-            float pad = g * 4.5f;
+            float pad = g * 4.0f;
             dl->AddRectFilled(ImVec2(p0.x - pad, p0.y - pad), ImVec2(p1.x + pad, p1.y + pad),
-                (colGlow & 0x00FFFFFF) | (static_cast<ImU32>(18 * (4 - g) * pulse) << 24), 16.0f);
+                (colGlow & 0x00FFFFFF) | (static_cast<ImU32>(18 * (3 - g) * pulse) << 24), 12.0f);
         }
 
-        dl->AddRectFilled(p0, p1, IM_COL32(9, 14, 24, 232), 12.0f);
-        dl->AddRect(p0, p1, (colMain & 0x00FFFFFF) | (190u << 24), 12.0f, 0, 1.5f);
-
-        float bk = 12.0f;
-        dl->AddLine(ImVec2(p0.x + 2, p0.y + bk), ImVec2(p0.x + 2, p0.y + 2), colAlt, 2.5f);
-        dl->AddLine(ImVec2(p0.x + 2, p0.y + 2), ImVec2(p0.x + bk, p0.y + 2), colAlt, 2.5f);
-        dl->AddLine(ImVec2(p1.x - bk, p1.y - 2), ImVec2(p1.x - 2, p1.y - 2), colAlt, 2.5f);
-        dl->AddLine(ImVec2(p1.x - 2, p1.y - bk), ImVec2(p1.x - 2, p1.y - 2), colAlt, 2.5f);
-
-        ImVec2 ringC(p0.x + 40.0f, p0.y + cardH * 0.5f);
-        float ringR = 22.0f;
-        dl->AddCircle(ringC, ringR, IM_COL32(30, 41, 59, 220), 32, 4.0f);
-        dl->PathClear();
-        dl->PathArcTo(ringC, ringR, -1.570796f, -1.570796f + progress * 6.283185f, 32);
-        dl->PathStroke(colMain, 0, 4.5f);
-
-        float sweepA = t * 4.2f;
-        dl->AddCircle(ringC, ringR - 7.0f, IM_COL32(255, 255, 255, 35), 24, 1.0f);
-        dl->AddLine(ringC, ImVec2(ringC.x + cosf(sweepA) * (ringR - 6.0f), ringC.y + sinf(sweepA) * (ringR - 6.0f)), colAlt, 2.0f);
-
-        char pctBuf[16];
-        snprintf(pctBuf, sizeof(pctBuf), "%d%%", static_cast<int>(progress * 100.0f));
-        ImVec2 pctSz = ImGui::CalcTextSize(pctBuf);
-        dl->AddText(ImVec2(ringC.x - pctSz.x * 0.5f, ringC.y - pctSz.y * 0.5f), IM_COL32(255, 255, 255, 240), pctBuf);
-
-        float bx0 = p0.x + 76.0f;
-        float bx1 = p1.x - 18.0f;
-        if (showFlash)
+        if (g_JobBgTexture)
         {
-            dl->AddText(ImVec2(bx0, p0.y + 14.0f), colMain, g_JobCompleteMsg.c_str());
+            dl->AddImage((ImTextureID)(intptr_t)g_JobBgTexture, p0, p1);
         }
         else
         {
-            dl->AddText(ImVec2(bx0, p0.y + 13.0f), IM_COL32(241, 245, 249, 255), g_JobTitle.c_str());
-            char timeBuf[48];
-            snprintf(timeBuf, sizeof(timeBuf), "%.1fs  |  [X] ยกเลิก", remSec);
-            ImVec2 tSz = ImGui::CalcTextSize(timeBuf);
-            dl->AddText(ImVec2(bx1 - tSz.x, p0.y + 13.0f), IM_COL32(148, 163, 184, 255), timeBuf);
+            dl->AddRectFilled(p0, p1, IM_COL32(10, 16, 28, 236), 10.0f);
+            dl->AddRect(p0, p1, (colMain & 0x00FFFFFF) | (200u << 24), 10.0f, 0, 1.5f);
+            dl->AddRectFilled(ImVec2(p0.x + 78.0f, p0.y + 38.0f), ImVec2(p1.x - 18.0f, p0.y + 57.0f), IM_COL32(15, 23, 42, 225), 4.0f);
         }
 
-        ImVec2 bar0(bx0, p0.y + 42.0f);
-        ImVec2 bar1(bx1, p0.y + 62.0f);
-        dl->AddRectFilled(bar0, bar1, IM_COL32(15, 23, 42, 235), 7.0f);
-        dl->AddRect(bar0, bar1, IM_COL32(51, 65, 85, 180), 7.0f);
-
-        float fillW = (bar1.x - bar0.x) * progress;
-        if (fillW > 4.0f)
+        // Left Logo Reveal (bottom -> top fill from 0% to 100%)
+        ImVec2 logoP0(p0.x + 11.0f, p0.y + 21.0f);
+        ImVec2 logoP1(p0.x + 69.0f, p0.y + 55.0f);
+        if (g_JobLogoTexture)
         {
-            ImVec2 f1(bar0.x + fillW, bar1.y);
-            dl->AddRectFilledMultiColor(bar0, f1, colMain, colAlt, colAlt, colMain);
+            dl->AddImage((ImTextureID)(intptr_t)g_JobLogoTexture, logoP0, logoP1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(180, 200, 220, 55));
+            if (progress > 0.01f)
+            {
+                float uvTop = 1.0f - progress;
+                float drawTop = logoP0.y + (logoP1.y - logoP0.y) * uvTop;
+                dl->AddImage((ImTextureID)(intptr_t)g_JobLogoTexture,
+                    ImVec2(logoP0.x, drawTop), logoP1,
+                    ImVec2(0.0f, uvTop), ImVec2(1.0f, 1.0f),
+                    IM_COL32(255, 255, 255, 255));
+            }
+        }
+        else
+        {
+            ImVec2 ringC(p0.x + 40.0f, p0.y + cardH * 0.5f);
+            dl->AddCircle(ringC, 20.0f, IM_COL32(30, 41, 59, 220), 24, 3.5f);
+            dl->PathClear();
+            dl->PathArcTo(ringC, 20.0f, -1.570796f, -1.570796f + progress * 6.283185f, 24);
+            dl->PathStroke(colMain, 0, 4.0f);
+        }
 
-            dl->PushClipRect(bar0, f1, true);
-            float waveX = bar0.x + fmodf(t * 220.0f, (bar1.x - bar0.x) + 120.0f) - 60.0f;
+        // Header & Percentage
+        float bx0 = p0.x + 82.0f;
+        float bx1 = p1.x - 18.0f;
+        if (showFlash)
+        {
+            dl->AddText(ImVec2(bx0, p0.y + 13.0f), colMain, g_JobCompleteMsg.c_str());
+        }
+        else
+        {
+            char headBuf[96];
+            snprintf(headBuf, sizeof(headBuf), "%s  (%d%%)", g_JobTitle.c_str(), static_cast<int>(progress * 100.0f));
+            dl->AddText(ImVec2(bx0, p0.y + 13.0f), IM_COL32(241, 245, 249, 255), headBuf);
+            char timeBuf[48];
+            snprintf(timeBuf, sizeof(timeBuf), "%.1fs [X] ยกเลิก", remSec);
+            ImVec2 tSz = ImGui::CalcTextSize(timeBuf);
+            dl->AddText(ImVec2(bx1 - tSz.x, p0.y + 14.0f), IM_COL32(148, 163, 184, 255), timeBuf);
+        }
+
+        // Skewed Energy Progress Bar (matching job_bg.png track: 84..382, 39..56)
+        float barTop = p0.y + 39.0f;
+        float barBot = p0.y + 56.0f;
+        float xStartTop = p0.x + 85.0f;
+        float xStartBot = p0.x + 77.0f;
+        float barLen = 297.0f * progress;
+
+        if (barLen > 3.0f)
+        {
+            ImVec2 q0(xStartTop, barTop);
+            ImVec2 q1(xStartTop + barLen, barTop);
+            ImVec2 q2(xStartBot + barLen, barBot);
+            ImVec2 q3(xStartBot, barBot);
+            dl->AddQuadFilled(q0, q1, q2, q3, colMain);
+
+            // Animated shimmer wave inside skewed bar
+            dl->PushClipRect(ImVec2(xStartBot, barTop), ImVec2(xStartTop + barLen, barBot), true);
+            float waveX = xStartTop + fmodf(t * 210.0f, 360.0f) - 60.0f;
             dl->AddQuadFilled(
-                ImVec2(waveX, bar0.y), ImVec2(waveX + 28.0f, bar0.y),
-                ImVec2(waveX + 10.0f, bar1.y), ImVec2(waveX - 18.0f, bar1.y),
-                IM_COL32(255, 255, 255, 75)
+                ImVec2(waveX, barTop), ImVec2(waveX + 24.0f, barTop),
+                ImVec2(waveX + 8.0f, barBot), ImVec2(waveX - 16.0f, barBot),
+                IM_COL32(255, 255, 255, 85)
             );
             dl->PopClipRect();
 
-            float tipX = f1.x;
-            float tipY = (bar0.y + bar1.y) * 0.5f;
-            dl->AddCircleFilled(ImVec2(tipX, tipY), 9.0f, (colAlt & 0x00FFFFFF) | (90u << 24));
-            dl->AddCircleFilled(ImVec2(tipX, tipY), 4.0f, IM_COL32(255, 255, 255, 235));
+            // Glowing tip + rising sparks
+            float tipX = (q1.x + q2.x) * 0.5f;
+            float tipY = (barTop + barBot) * 0.5f;
+            dl->AddCircleFilled(ImVec2(tipX, tipY), 8.0f, (colAlt & 0x00FFFFFF) | (95u << 24));
+            dl->AddCircleFilled(ImVec2(tipX, tipY), 3.5f, IM_COL32(255, 255, 255, 240));
 
             if (g_JobWorking && (rand() % 3 == 0))
             {
@@ -3547,7 +3578,7 @@ static void RenderJobProgressUI()
                 jp.vy = -35.0f - static_cast<float>(rand() % 45);
                 jp.life = 0.0f;
                 jp.maxLife = 0.45f + static_cast<float>(rand() % 35) * 0.01f;
-                jp.size = 2.0f + static_cast<float>(rand() % 25) * 0.1f;
+                jp.size = 2.0f + static_cast<float>(rand() % 22) * 0.1f;
                 jp.col = (rand() % 2) ? colMain : colAlt;
                 g_JobParticles.push_back(jp);
             }
