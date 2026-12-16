@@ -1075,11 +1075,24 @@ static void DrawSlot(int slotIdx, const ImVec2& p0, const ImVec2& size)
         ImVec2 qtySz = ImGui::CalcTextSize(qtyBuf);
         dl->AddText(ImVec2(p1.x - qtySz.x - 4.0f, p0.y + 2.0f), IM_COL32(255, 255, 255, a255), qtyBuf);
 
-        // Item Thai Name (Bottom-Center)
+        // Item Thai Name (Bottom-Center, auto-scaled + clipped to slot)
+        ImFont* font = ImGui::GetFont();
+        float baseFontSize = ImGui::GetFontSize();
+        float maxTextW = size.x - 6.0f;
         ImVec2 nameSz = ImGui::CalcTextSize(meta.name.c_str());
+        float drawFontSize = baseFontSize;
+        if (nameSz.x > maxTextW && nameSz.x > 1.0f)
+        {
+            drawFontSize = baseFontSize * (maxTextW / nameSz.x);
+            if (drawFontSize < baseFontSize * 0.68f) drawFontSize = baseFontSize * 0.68f;
+            nameSz.x *= (drawFontSize / baseFontSize);
+            nameSz.y *= (drawFontSize / baseFontSize);
+        }
         float nameX = p0.x + (size.x - nameSz.x) * 0.5f;
-        if (nameX < p0.x + 2.0f) nameX = p0.x + 2.0f;
-        dl->AddText(ImVec2(nameX, p1.y - nameSz.y - 2.0f), IM_COL32(241, 245, 249, a255), meta.name.c_str());
+        if (nameX < p0.x + 3.0f) nameX = p0.x + 3.0f;
+        dl->PushClipRect(ImVec2(p0.x + 2.0f, p0.y), ImVec2(p1.x - 2.0f, p1.y), true);
+        dl->AddText(font, drawFontSize, ImVec2(nameX, p1.y - nameSz.y - 2.0f), IM_COL32(241, 245, 249, a255), meta.name.c_str());
+        dl->PopClipRect();
     }
 
     ImGui::PopID();
