@@ -46,6 +46,11 @@ static constexpr uint8_t VF_NOTIFY_PACKET_ID = 229;
 static constexpr uint8_t VF_GACHA_PACKET_ID   = 230;
 static constexpr uint8_t VF_FACTION_PACKET_ID = 231;
 static constexpr uint8_t VF_JOB_PACKET_ID     = 232;
+static constexpr uint8_t VF_DEATH_PACKET_ID   = 233;
+
+static constexpr uint8_t DEATH_S2C_STATE      = 1;
+static constexpr uint8_t DEATH_C2S_CALL_MEDIC = 1;
+static constexpr uint8_t DEATH_C2S_RESPAWN    = 2;
 
 static constexpr uint8_t JOB_S2C_START        = 1;
 static constexpr uint8_t JOB_S2C_STOP         = 2;
@@ -419,6 +424,11 @@ static uint32_t     g_JobCompleteFlashEnd = 0;
 static std::string  g_JobCompleteMsg      = "";
 static std::vector<JobParticle> g_JobParticles;
 
+static bool         g_DeadActive          = false;
+static uint32_t     g_DeadEndTick         = 0;
+static bool         g_DeadHasMedic        = false;
+static bool         g_DeadCalledMedic     = false;
+
 static bool IsAnyUiOpen() { return g_InvOpen || g_ShopOpen || g_AuthOpen || g_AtmOpen || g_GarageOpen || g_DealerOpen || g_GachaOpen || g_FactionOpen; }
 
 // Hook Typedefs
@@ -721,6 +731,15 @@ static void SendJobCancel()
     RakNet::BitStream bs;
     bs.Write(VF_JOB_PACKET_ID);
     bs.Write(JOB_C2S_CANCEL);
+    rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+}
+
+static void SendDeathAction(uint8_t subId)
+{
+    if (!g_RakHookReady) return;
+    RakNet::BitStream bs;
+    bs.Write(VF_DEATH_PACKET_ID);
+    bs.Write(subId);
     rh::send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 }
 
@@ -3616,6 +3635,66 @@ static void RenderJobProgressUI()
     }
 }
 
+static void RenderDeathUI()
+{
+    if (!g_DeadActive) return;
+
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    float sw = io.DisplaySize.x;
+    float sh = io.DisplaySize.y;
+    uint32_t nowMs = GetTickCount();
+    float t = static_cast<float>(nowMs) * 0.001f;
+    float pulse = 0.55f + 0.45f * sinf(t * 3.2f);
+
+    // Subtle pulsing crimson edge vignette
+    ImU32 edgeCol = IM_COL32(185, 20, 35, static_cast<int>(55 * pulse));
+    ImU32 edgeZero = IM_COL32(185, 20, 35, 0);
+    float vig = 65.0f;
+    dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(sw, vig), edgeCol, edgeCol, edgeZero, edgeZero);
+    dl->AddRectFilledMultiColor(ImVec2(0, sh - vig), ImVec2(sw, sh), edgeZero, edgeZero, edgeCol, edgeCol);
+    dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(vig, sh), edgeCol, edgeZero, edgeZero, edgeCol);
+    dl->AddRectFilledMultiColor(ImVec2(sw - vig, 0), ImVec2(sw, sh), edgeZero, edgeCol, edgeCol, edgeZero);
+
+    ImDrawList* fg = ImGui::GetForegroundDrawList();
+    float cardW = 390.0f;
+    float cardH = 110.0f;
+    ImVec2 p0(sw * 0.5f - cardW * 0.5f, sh * 0.78f - cardH * 0.5f);
+    ImVec2 p1(sw * 0.5f + cardW * 0.5f, sh * 0.78f + cardH * 0.5f);
+
+    fg->AddRectFilled(p0, p1, IM_COL32(12, 10, 18, 232), 12.0f);
+    fg->AddRect(p0, p1, IM_COL32(239, 68, 68, static_cast<int>(160 + 80 * pulse)), 12.0f, 0, 1.8f);
+
+    uint32_t remSec = (g_DeadEndTick > nowMs) ? ((g_DeadEndTick - nowMs) / 1000) : 0;
+    uint32_t mins = remSec / 60;
+    uint32_t secs = remSec % 60;
+
+    fg->AddText(ImVec2(p0.x + 18.0f, p0.y + 12.0f), IM_COL32(248, 113, 113, 255), "คุณกำลังบาดเจ็บสาหัส (ล้มสลบ)");
+    const char* medBadge = g_DeadHasMedic ? "[มีแพทย์ออนไลน์]" : "[ไม่มีแพทย์ออนไลน์]";
+    ImVec2 mbSz = ImGui::CalcTextSize(medBadge);
+    fg->AddText(ImVec2(p1.x - mbSz.x - 16.0f, p0.y + 12.0f),
+        g_DeadHasMedic ? IM_COL32(52, 211, 153, 255) : IM_COL32(251, 191, 36, 255), medBadge);
+
+    char timerBuf[64];
+    snprintf(timerBuf, sizeof(timerBuf), "เวลานับถอยหลัง: %02u:%02u", mins, secs);
+    fg->AddText(ImVec2(p0.x + 18.0f, p0.y + 42.0f), IM_COL32(241, 245, 249, 255), timerBuf);
+
+    if (g_DeadHasMedic)
+    {
+        if (g_DeadCalledMedic)
+            fg->AddText(ImVec2(p0.x + 18.0f, p0.y + 74.0f), IM_COL32(52, 211, 153, 255), "ส่งสัญญาณเรียกแพทย์แล้ว — กรุณารอรับการช่วยเหลือ");
+        else
+            fg->AddText(ImVec2(p0.x + 18.0f, p0.y + 74.0f), IM_COL32(250, 204, 21, 255), "กด [G] เพื่อส่งสัญญาณเรียกแพทย์ฉุกเฉิน");
+    }
+    else
+    {
+        if (remSec <= 150)
+            fg->AddText(ImVec2(p0.x + 18.0f, p0.y + 74.0f), IM_COL32(56, 189, 248, 255), "กด [R] เพื่อกลับไปรักษาตัวที่โรงพยาบาล");
+        else
+            fg->AddText(ImVec2(p0.x + 18.0f, p0.y + 74.0f), IM_COL32(148, 163, 184, 255), "รอครบ 30 วินาที เพื่อกด [R] กลับโรงพยาบาล");
+    }
+}
+
 // -------------------------------------------------------------------------
 // RakHook Setup
 // -------------------------------------------------------------------------
@@ -4240,6 +4319,28 @@ static void InitRakHookIfReady()
             return false;
         }
 
+        if (pid == VF_DEATH_PACKET_ID && p->length >= 2)
+        {
+            RakNet::BitStream bs(p->data, p->length, false);
+            uint8_t dummyPid = 0, subId = 0;
+            bs.Read(dummyPid);
+            bs.Read(subId);
+            if (subId == DEATH_S2C_STATE)
+            {
+                uint8_t isDead = 0, hasMed = 0, calledMed = 0;
+                uint32_t remSec = 0;
+                bs.Read(isDead);
+                bs.Read(remSec);
+                bs.Read(hasMed);
+                bs.Read(calledMed);
+                g_DeadActive = (isDead != 0);
+                g_DeadEndTick = GetTickCount() + (remSec * 1000);
+                g_DeadHasMedic = (hasMed != 0);
+                g_DeadCalledMedic = (calledMed != 0);
+            }
+            return false;
+        }
+
         if (pid == VF_NOTIFY_PACKET_ID && p->length >= 4)
         {
             RakNet::BitStream bs(p->data, p->length, false);
@@ -4417,6 +4518,20 @@ static LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         {
             SendJobCancel();
             return TRUE;
+        }
+
+        if (g_DeadActive && !IsAnyUiOpen())
+        {
+            if (wParam == 'G')
+            {
+                SendDeathAction(DEATH_C2S_CALL_MEDIC);
+                return TRUE;
+            }
+            if (wParam == 'R')
+            {
+                SendDeathAction(DEATH_C2S_RESPAWN);
+                return TRUE;
+            }
         }
 
         if (wParam == 'Y' && !g_InvOpen && !g_ShopOpen && !g_GarageOpen)
@@ -4779,6 +4894,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 RenderGachaUI();
                 RenderFactionUI();
                 RenderJobProgressUI();
+                RenderDeathUI();
                 RenderNotifyUI();
 
                 ImGui::EndFrame();
