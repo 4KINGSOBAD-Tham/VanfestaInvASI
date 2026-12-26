@@ -207,6 +207,7 @@ static IDirect3DTexture9* g_FactionBgTexture = nullptr;
 static IDirect3DTexture9* g_HudBgTexture       = nullptr;
 static IDirect3DTexture9* g_HudFoodIconTex     = nullptr;
 static IDirect3DTexture9* g_HudWaterIconTex    = nullptr;
+static IDirect3DTexture9* g_RadarMapTexture    = nullptr;
 static IDirect3DTexture9* g_JobBgTexture       = nullptr;
 static IDirect3DTexture9* g_JobLogoTexture     = nullptr;
 static ImFont* g_BigFont = nullptr;
@@ -855,6 +856,10 @@ static void LoadAllIcons(IDirect3DDevice9* device)
     {
         g_HudBgTexture = LoadPngTexture(device, "VanfestaInv\\icons\\hud_bg.png");
     }
+    if (!g_RadarMapTexture)
+    {
+        g_RadarMapTexture = LoadPngTexture(device, "VanfestaInv\\icons\\radar_map.png");
+    }
     if (!g_HudFoodIconTex)
     {
         g_HudFoodIconTex = LoadPngTexture(device, "VanfestaInv\\icons\\hud_icon_food.png");
@@ -1378,6 +1383,283 @@ static void RenderHudUI()
             pt(918.0f, 104.0f), pt(946.0f, 136.0f),
             ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
     }
+}
+
+// ============================================================================
+// [GTA 6 3D RADAR] แผนที่เอียง 3 มิติ + สีเปลี่ยนตามกลางวัน/กลางคืน + Blips
+// ============================================================================
+static bool g_VanillaRadarPatched = false;
+static void SuppressVanillaRadar()
+{
+    if (g_VanillaRadarPatched) return;
+    DWORD oldProt = 0;
+    void* addr = reinterpret_cast<void*>(0x58A330); // CHud::DrawRadar() in GTA:SA US 1.0
+    if (VirtualProtect(addr, 1, PAGE_EXECUTE_READWRITE, &oldProt))
+    {
+        *reinterpret_cast<uint8_t*>(addr) = 0xC3; // RET
+        VirtualProtect(addr, 1, oldProt, &oldProt);
+        g_VanillaRadarPatched = true;
+    }
+}
+
+static void RenderGta6RadarUI()
+{
+    if (g_HudAlpha < 0.01f || !g_RadarMapTexture) return;
+    SuppressVanillaRadar();
+
+    uintptr_t localPed = *reinterpret_cast<uintptr_t*>(0xB6F5F0);
+    if (localPed < 0x10000) return;
+
+    // อ่านพิกัดผู้เล่น (CEntity::GetPosition via matrix/pos at +0x14 -> +0x30 or simplePlaceable +0x04)
+    float px = 0.0f, py = 0.0f;
+    uintptr_t matPtr = *reinterpret_cast<uintptr_t*>(localPed + 0x14);
+    if (matPtr >= 0x10000)
+    {
+        px = *reinterpret_cast<float*>(matPtr + 0x30);
+        py = *reinterpret_cast<float*>(matPtr + 0x34);
+    }
+    else
+    {
+        px = *reinterpret_cast<float*>(localPed + 0x04);
+        py = *reinterpret_cast<float*>(localPed + 0x08);
+    }
+
+    // อ่านมุมหันของกล้องในโลก XY (TheCamera.m_matMatrix.up at 0xB6F9CC)
+    float camFx = *reinterpret_cast<float*>(0xB6F9CC);
+    float camFy = *reinterpret_cast<float*>(0xB6F9D0);
+    float camYaw = atan2f(camFx, camFy); // 0 = North (+Y), +PI/2 = East (+X)
+
+    // อ่านความเร็วรถเพื่อซูมออกอัตโนมัติเวลาขับเร็ว
+    float speedZoom = 1.0f;
+    uintptr_t veh = *reinterpret_cast<uintptr_t*>(0xBA18FC);
+    if (veh >= 0x10000)
+    {
+        float vx = *reinterpret_cast<float*>(veh + 0x44);
+        float vy = *reinterpret_cast<float*>(veh + 0x48);
+        float spd = sqrtf(vx * vx + vy * vy) * 180.0f;
+        speedZoom = 1.0f + (std::min)(0.55f, spd / 240.0f);
+    }
+
+    // อ่านเวลาในเกมเพื่อปรับโทนสี กลางวัน / กลางคืน
+    uint8_t gameHour = *reinterpret_cast<uint8_t*>(0xB70153);
+    uint8_t gameMin  = *reinterpret_cast<uint8_t*>(0xB70152);
+    float timeF = static_cast<float>(gameHour) + static_cast<float>(gameMin) / 60.0f;
+    float dayFactor = 0.0f;
+    if (timeF >= 6.0f && timeF <= 18.0f)
+    {
+        if (timeF < 8.0f)       dayFactor = (timeF - 6.0f) / 2.0f;
+        else if (timeF > 16.0f) dayFactor = (18.0f - timeF) / 2.0f;
+        else                    dayFactor = 1.0f;
+    }
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    float s = vp->Size.y / 720.0f;
+    if (s < 0.72f) s = 0.72f;
+    if (s > 1.50f) s = 1.50f;
+
+    const float hudW = 305.0f * s;
+    const float hudH = hudW * (247.0f / 1015.0f);
+    const float hudY = vp->Size.y - hudH + (2.0f * s);
+
+    // กรอบเรดาร์ 3 มิติเหนือ HUD ซ้ายล่าง
+    const float rW = 248.0f * s;
+    const float rH = 148.0f * s;
+    const float rX = 16.0f * s;
+    const float rY = hudY - rH - 8.0f * s;
+    const float roundR = 10.0f * s;
+    int a255 = static_cast<int>(255.0f * g_HudAlpha);
+
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+
+    // พื้นหลังกระจกเข้ม (เปลี่ยนโทนเล็กน้อยตามกลางวัน/กลางคืน)
+    int bgR = static_cast<int>(10 + 12 * dayFactor);
+    int bgG = static_cast<int>(16 + 16 * dayFactor);
+    int bgB = static_cast<int>(28 + 14 * dayFactor);
+    dl->AddRectFilled(ImVec2(rX, rY), ImVec2(rX + rW, rY + rH), IM_COL32(bgR, bgG, bgB, static_cast<int>(215.0f * g_HudAlpha)), roundR);
+
+    // ค่า Perspective Projection 3 มิติ
+    const float viewRange = 230.0f * speedZoom; // ระยะโลก (เมตร) จากศูนย์กลางเรดาร์
+    const float centerScreenX = rX + rW * 0.50f;
+    const float centerScreenY = rY + rH * 0.66f; // จุดผู้เล่นอยู่ค่อนไปด้านล่างเหมือน GTA 6
+    const float tiltPitch = 0.52f;               // มุมเอียง 3 มิติ
+    const float perspStrength = 0.58f;           // ความลู่เข้าด้านบน
+
+    auto worldToRadar3D = [&](float wx, float wy, ImVec2& outPt, bool& inFront)
+    {
+        float dx = wx - px;
+        float dy = wy - py;
+        float c = cosf(camYaw);
+        float sn = sinf(camYaw);
+        // หมุนพิกัดโลกให้ตรงกับมุมกล้อง (up = forward)
+        float rx = dx * c - dy * sn;
+        float ry = dx * sn + dy * c;
+
+        // Normalize [-1..1] ในช่วง viewRange
+        float nx = rx / viewRange;
+        float ny = ry / viewRange; // +ny = ข้างหน้า (บนจอ)
+
+        float depth = 1.0f + ny * perspStrength;
+        if (depth < 0.22f) { depth = 0.22f; inFront = false; }
+        else { inFront = true; }
+
+        float sx = centerScreenX + (nx / depth) * (rW * 0.56f);
+        float sy = centerScreenY - (ny / depth) * (rH * 0.62f * tiltPitch * 1.65f);
+        outPt = ImVec2(sx, sy);
+    };
+
+    auto worldToMapUV = [](float wx, float wy) -> ImVec2
+    {
+        float u = (wx + 3000.0f) / 6000.0f;
+        float v = (3000.0f - wy) / 6000.0f;
+        return ImVec2(u, v);
+    };
+
+    // โทนสีแผนที่ กลางวัน (สว่างคม) <-> กลางคืน (น้ำเงิน-เทาเข้มแบบ GTA 6)
+    int mapR = static_cast<int>(108 + 132 * dayFactor);
+    int mapG = static_cast<int>(136 + 108 * dayFactor);
+    int mapB = static_cast<int>(182 + 64 * dayFactor);
+    ImU32 mapTint = IM_COL32(mapR, mapG, mapB, static_cast<int>(242.0f * g_HudAlpha));
+
+    // วาดแผนที่แบบ Subdivided 3D Perspective Grid (10x8) เพื่อให้ถนนเอียงสวยสมจริงไม่เบี้ยว
+    dl->PushClipRect(ImVec2(rX + 2.0f, rY + 2.0f), ImVec2(rX + rW - 2.0f, rY + rH - 2.0f), true);
+    {
+        const int GX = 10, GY = 8;
+        const float minLocal = -viewRange * 1.85f;
+        const float maxLocal =  viewRange * 1.85f;
+        const float minFwd   = -viewRange * 0.85f;
+        const float maxFwd   =  viewRange * 2.55f;
+
+        float c = cosf(camYaw);
+        float sn = sinf(camYaw);
+
+        ImVec2 pts[11][9];
+        ImVec2 uvs[11][9];
+        for (int ix = 0; ix <= GX; ++ix)
+        {
+            float tx = static_cast<float>(ix) / GX;
+            float lx = minLocal + (maxLocal - minLocal) * tx;
+            for (int iy = 0; iy <= GY; ++iy)
+            {
+                float ty = static_cast<float>(iy) / GY;
+                float ly = minFwd + (maxFwd - minFwd) * ty;
+
+                // Local -> World
+                float wx = px + (lx * c + ly * sn);
+                float wy = py + (-lx * sn + ly * c);
+
+                float nx = lx / viewRange;
+                float ny = ly / viewRange;
+                float depth = 1.0f + ny * perspStrength;
+                if (depth < 0.25f) depth = 0.25f;
+
+                pts[ix][iy] = ImVec2(
+                    centerScreenX + (nx / depth) * (rW * 0.56f),
+                    centerScreenY - (ny / depth) * (rH * 0.62f * tiltPitch * 1.65f)
+                );
+                uvs[ix][iy] = worldToMapUV(wx, wy);
+            }
+        }
+
+        for (int ix = 0; ix < GX; ++ix)
+        {
+            for (int iy = 0; iy < GY; ++iy)
+            {
+                dl->AddImageQuad(
+                    (ImTextureID)(intptr_t)g_RadarMapTexture,
+                    pts[ix][iy], pts[ix + 1][iy], pts[ix + 1][iy + 1], pts[ix][iy + 1],
+                    uvs[ix][iy], uvs[ix + 1][iy], uvs[ix + 1][iy + 1], uvs[ix][iy + 1],
+                    mapTint
+                );
+            }
+        }
+
+        // เงาฟุ้งขอบบนของเรดาร์ให้ดูมีมิติแบบ GTA 6
+        dl->AddRectFilledMultiColor(
+            ImVec2(rX, rY), ImVec2(rX + rW, rY + 26.0f * s),
+            IM_COL32(bgR, bgG, bgB, static_cast<int>(185.0f * g_HudAlpha)),
+            IM_COL32(bgR, bgG, bgB, static_cast<int>(185.0f * g_HudAlpha)),
+            IM_COL32(bgR, bgG, bgB, 0),
+            IM_COL32(bgR, bgG, bgB, 0)
+        );
+    }
+    dl->PopClipRect();
+
+    // วาด Blips จาก CRadar::ms_RadarTrace (0xBA86F0, 175 slots, stride 0x28)
+    const uintptr_t traceBase = 0xBA86F0;
+    for (int i = 0; i < 175; ++i)
+    {
+        uintptr_t tr = traceBase + static_cast<uintptr_t>(i) * 0x28;
+        uint8_t blipDisplay = *reinterpret_cast<uint8_t*>(tr + 0x27);
+        uint8_t tracking    = *reinterpret_cast<uint8_t*>(tr + 0x24);
+        if (blipDisplay == 0 || tracking == 0) continue;
+
+        float bx = *reinterpret_cast<float*>(tr + 0x08);
+        float by = *reinterpret_cast<float*>(tr + 0x0C);
+        uint32_t col = *reinterpret_cast<uint32_t*>(tr + 0x00);
+        uint8_t sprite = *reinterpret_cast<uint8_t*>(tr + 0x22);
+
+        ImVec2 bp;
+        bool inFront = true;
+        worldToRadar3D(bx, by, bp, inFront);
+
+        // Clamp ให้อยู่ในขอบเรดาร์ถ้าไกลออกไป (เหมือน Blip ขอบจอในภาพ GTA 6)
+        float pad = 7.0f * s;
+        if (!inFront) bp.y = rY + rH - pad;
+        bp.x = (std::max)(rX + pad, (std::min)(rX + rW - pad, bp.x));
+        bp.y = (std::max)(rY + pad, (std::min)(rY + rH - pad, bp.y));
+
+        ImU32 bCol = IM_COL32(56, 189, 248, a255);
+        if (sprite == 0)
+        {
+            uint8_t cr = static_cast<uint8_t>((col >> 24) & 0xFF);
+            uint8_t cg = static_cast<uint8_t>((col >> 16) & 0xFF);
+            uint8_t cb = static_cast<uint8_t>((col >> 8) & 0xFF);
+            if (cr == 0 && cg == 0 && cb == 0) { cr = 250; cg = 204; cb = 21; }
+            bCol = IM_COL32(cr, cg, cb, a255);
+        }
+        else if (sprite == 41 || sprite == 52 || sprite == 19) bCol = IM_COL32(250, 204, 21, a255);
+        else if (sprite == 22 || sprite == 30) bCol = IM_COL32(74, 222, 128, a255);
+
+        dl->AddCircleFilled(bp, 4.2f * s, IM_COL32(10, 15, 25, a255));
+        dl->AddCircleFilled(bp, 2.8f * s, bCol);
+    }
+
+    // ตัว N (ทิศเหนือ) บนขอบเรดาร์
+    {
+        float nx = sinf(-camYaw);
+        float ny = cosf(-camYaw);
+        float ex = centerScreenX + nx * (rW * 0.48f);
+        float ey = (rY + rH * 0.5f) - ny * (rH * 0.48f);
+        ex = (std::max)(rX + 9.0f * s, (std::min)(rX + rW - 9.0f * s, ex));
+        ey = (std::max)(rY + 9.0f * s, (std::min)(rY + rH - 9.0f * s, ey));
+        dl->AddCircleFilled(ImVec2(ex, ey), 7.5f * s, IM_COL32(12, 18, 28, static_cast<int>(230.0f * g_HudAlpha)));
+        dl->AddText(ImVec2(ex - 4.0f * s, ey - 6.5f * s), IM_COL32(248, 250, 252, a255), "N");
+    }
+
+    // ลูกศรผู้เล่นตรงจุดศูนย์กลาง (ชี้ตามมุมหันตัวละครเทียบกล้อง)
+    {
+        float pedRot = *reinterpret_cast<float*>(localPed + 0x558);
+        float relAng = (-pedRot) - camYaw;
+        float ca = cosf(relAng), sa = sinf(relAng);
+        auto rotPt = [&](float lx, float ly) -> ImVec2
+        {
+            return ImVec2(centerScreenX + lx * ca - ly * sa, centerScreenY + lx * sa + ly * ca);
+        };
+        float sz = 7.5f * s;
+        ImVec2 pTip   = rotPt(0.0f, -sz * 1.15f);
+        ImVec2 pLeft  = rotPt(-sz * 0.85f, sz * 0.85f);
+        ImVec2 pTail  = rotPt(0.0f, sz * 0.35f);
+        ImVec2 pRight = rotPt(sz * 0.85f, sz * 0.85f);
+        ImVec2 arrow[4] = { pTip, pRight, pTail, pLeft };
+        dl->AddConvexPolyFilled(arrow, 4, IM_COL32(255, 255, 255, a255));
+        dl->AddPolyline(arrow, 4, IM_COL32(15, 23, 42, a255), true, 1.4f * s);
+    }
+
+    // กรอบเรดาร์สไตล์ GTA 6 + Vanfesta Glow
+    ImU32 borderCol = (dayFactor > 0.5f)
+        ? IM_COL32(148, 163, 184, static_cast<int>(200.0f * g_HudAlpha))
+        : IM_COL32(56, 189, 248, static_cast<int>(185.0f * g_HudAlpha));
+    dl->AddRect(ImVec2(rX, rY), ImVec2(rX + rW, rY + rH), borderCol, roundR, 0, 2.0f * s);
 }
 
 static void RenderPromptUI()
@@ -4880,6 +5162,7 @@ static HRESULT APIENTRY HookedEndScene(IDirect3DDevice9* device)
                 ImGui::NewFrame();
 
                 RenderHudUI();
+                RenderGta6RadarUI();
                 RenderPromptUI();
                 RenderSpeedometerUI();
                 RenderInventoryUI();
