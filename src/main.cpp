@@ -1564,10 +1564,12 @@ static void RenderGta6RadarUI()
         {
             for (int iy = 0; iy < GY; ++iy)
             {
+                // Clockwise winding (top-left -> top-right -> bottom-right -> bottom-left)
+                // so D3DRS_CULLMODE=D3DCULL_CCW never culls the map quads
                 dl->AddImageQuad(
                     (ImTextureID)(intptr_t)g_RadarMapTexture,
-                    pts[ix][iy], pts[ix + 1][iy], pts[ix + 1][iy + 1], pts[ix][iy + 1],
-                    uvs[ix][iy], uvs[ix + 1][iy], uvs[ix + 1][iy + 1], uvs[ix][iy + 1],
+                    pts[ix][iy + 1], pts[ix + 1][iy + 1], pts[ix + 1][iy], pts[ix][iy],
+                    uvs[ix][iy + 1], uvs[ix + 1][iy + 1], uvs[ix + 1][iy], uvs[ix][iy],
                     mapTint
                 );
             }
