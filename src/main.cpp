@@ -1245,26 +1245,50 @@ static void RenderInventoryUI()
 
 // ============================================================================
 // [VANILLA RADAR] ปรับขนาดและตำแหน่งเรดาร์เดิมของเกม (ทำงานคู่กับ radarrect.asi)
-// ให้อยู่เหนือ HUD ซ้ายล่าง ขนาดสี่เหลี่ยมผืนผ้าพอดีกับหลอดสถานะ
+// ให้อยู่เหนือ HUD ซ้ายล่าง โดยเปลี่ยน pointer เฉพาะคำสั่งของเรดาร์ (ไม่แก้ .rdata ที่แชร์กับเมนู/ฟอนต์)
 // ============================================================================
-static bool g_VanillaRadarLayoutApplied = false;
+static float g_VanillaRadarX = 10.0f;
+static float g_VanillaRadarY = 142.0f;
+static float g_VanillaRadarH = 92.0f;
+static float g_VanillaRadarW = 124.0f;
+static bool  g_VanillaRadarLayoutApplied = false;
+
 static void ApplyVanillaRadarRectLayout()
 {
     if (g_VanillaRadarLayoutApplied) return;
-    auto patchFloat = [](uintptr_t addr, float val)
+
+    auto redirectPtr = [](uintptr_t codeAddr, uint32_t expectedOldVa, const float* newPtr)
     {
         DWORD oldProt = 0;
-        if (VirtualProtect(reinterpret_cast<void*>(addr), sizeof(float), PAGE_EXECUTE_READWRITE, &oldProt))
+        if (VirtualProtect(reinterpret_cast<void*>(codeAddr), sizeof(uint32_t), PAGE_EXECUTE_READWRITE, &oldProt))
         {
-            *reinterpret_cast<float*>(addr) = val;
-            VirtualProtect(reinterpret_cast<void*>(addr), sizeof(float), oldProt, &oldProt);
+            uint32_t* p = reinterpret_cast<uint32_t*>(codeAddr);
+            if (*p == expectedOldVa)
+            {
+                *p = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(newPtr));
+            }
+            VirtualProtect(reinterpret_cast<void*>(codeAddr), sizeof(uint32_t), oldProt, &oldProt);
         }
     };
-    // พิกัดในระบบ 640x448 ของ GTA:SA US 1.0 (ค่าเดิม: X=40, Y=104, H=76, W=94)
-    patchFloat(0x858A10, 10.0f);  // Radar X (ชิดซ้ายพอดีกับ HUD)
-    patchFloat(0x866B70, 142.0f); // Radar Y จากขอบล่าง (อยู่เหนือ hud_bg.png)
-    patchFloat(0x866B74, 92.0f);  // Radar Height
-    patchFloat(0x866B78, 124.0f); // Radar Width
+
+    // Redirect เฉพาะคำสั่งใน CRadar::TransformRadarPointToScreenSpace & CHud::DrawRadar (GTA:SA US 1.0)
+    static const uintptr_t kXRefs[] = {
+        0x5834D4, 0x58A469, 0x58A5E2, 0x58A6E6, 0x58A79B, 0x58A836, 0x58A8E9, 0x58A98A
+    };
+    static const uintptr_t kYRefs[] = {
+        0x583500, 0x58A499, 0x58A60E, 0x58A71E, 0x58A7C7, 0x58A868, 0x58A913, 0x58A9C7
+    };
+    static const uintptr_t kHRefs[] = {
+        0x5834F6, 0x58A47D, 0x58A632, 0x58A6AB, 0x58A70E, 0x58A801, 0x58A8AB, 0x58A921, 0x58A9D5
+    };
+    static const uintptr_t kWRefs[] = {
+        0x5834C2, 0x58A449, 0x58A7E9, 0x58A840, 0x58A943, 0x58A99D
+    };
+
+    for (uintptr_t a : kXRefs) redirectPtr(a, 0x00858A10u, &g_VanillaRadarX);
+    for (uintptr_t a : kYRefs) redirectPtr(a, 0x00866B70u, &g_VanillaRadarY);
+    for (uintptr_t a : kHRefs) redirectPtr(a, 0x00866B74u, &g_VanillaRadarH);
+    for (uintptr_t a : kWRefs) redirectPtr(a, 0x00866B78u, &g_VanillaRadarW);
 
     // ปิด HUD ขวาบนเดิมของเกม (CHud::DrawPlayerInfo @ 0x58EAF0: อาวุธ, เลือด, เกราะ, เงิน, นาฬิกา, ดาว)
     DWORD oldProt = 0;
