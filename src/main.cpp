@@ -1264,7 +1264,17 @@ static void ApplyVanillaRadarRectLayout()
     patchFloat(0x858A10, 10.0f);  // Radar X (ชิดซ้ายพอดีกับ HUD)
     patchFloat(0x866B70, 142.0f); // Radar Y จากขอบล่าง (อยู่เหนือ hud_bg.png)
     patchFloat(0x866B74, 92.0f);  // Radar Height
-    patchFloat(0x866B78, 124.0f); // Radar Width (สี่เหลี่ยมผืนผ้า)
+    patchFloat(0x866B78, 124.0f); // Radar Width
+
+    // ปิด HUD ขวาบนเดิมของเกม (CHud::DrawPlayerInfo @ 0x58EAF0: อาวุธ, เลือด, เกราะ, เงิน, นาฬิกา, ดาว)
+    DWORD oldProt = 0;
+    void* drawPlayerInfoAddr = reinterpret_cast<void*>(0x58EAF0);
+    if (VirtualProtect(drawPlayerInfoAddr, 1, PAGE_EXECUTE_READWRITE, &oldProt))
+    {
+        *reinterpret_cast<uint8_t*>(drawPlayerInfoAddr) = 0xC3; // RET
+        VirtualProtect(drawPlayerInfoAddr, 1, oldProt, &oldProt);
+    }
+
     g_VanillaRadarLayoutApplied = true;
 }
 
