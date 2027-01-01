@@ -1243,6 +1243,31 @@ static void RenderInventoryUI()
     ImGui::PopID();
 }
 
+// ============================================================================
+// [VANILLA RADAR] ปรับขนาดและตำแหน่งเรดาร์เดิมของเกม (ทำงานคู่กับ radarrect.asi)
+// ให้อยู่เหนือ HUD ซ้ายล่าง ขนาดสี่เหลี่ยมผืนผ้าพอดีกับหลอดสถานะ
+// ============================================================================
+static bool g_VanillaRadarLayoutApplied = false;
+static void ApplyVanillaRadarRectLayout()
+{
+    if (g_VanillaRadarLayoutApplied) return;
+    auto patchFloat = [](uintptr_t addr, float val)
+    {
+        DWORD oldProt = 0;
+        if (VirtualProtect(reinterpret_cast<void*>(addr), sizeof(float), PAGE_EXECUTE_READWRITE, &oldProt))
+        {
+            *reinterpret_cast<float*>(addr) = val;
+            VirtualProtect(reinterpret_cast<void*>(addr), sizeof(float), oldProt, &oldProt);
+        }
+    };
+    // พิกัดในระบบ 640x448 ของ GTA:SA US 1.0 (ค่าเดิม: X=40, Y=104, H=76, W=94)
+    patchFloat(0x858A10, 10.0f);  // Radar X (ชิดซ้ายพอดีกับ HUD)
+    patchFloat(0x866B70, 142.0f); // Radar Y จากขอบล่าง (อยู่เหนือ hud_bg.png)
+    patchFloat(0x866B74, 92.0f);  // Radar Height
+    patchFloat(0x866B78, 124.0f); // Radar Width (สี่เหลี่ยมผืนผ้า)
+    g_VanillaRadarLayoutApplied = true;
+}
+
 static void RenderHudUI()
 {
     HudState hudCopy{};
@@ -1379,31 +1404,6 @@ static void RenderHudUI()
             pt(918.0f, 104.0f), pt(946.0f, 136.0f),
             ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a255));
     }
-}
-
-// ============================================================================
-// [VANILLA RADAR] ปรับขนาดและตำแหน่งเรดาร์เดิมของเกม (ทำงานคู่กับ radarrect.asi)
-// ให้อยู่เหนือ HUD ซ้ายล่าง ขนาดสี่เหลี่ยมผืนผ้าพอดีกับหลอดสถานะ
-// ============================================================================
-static bool g_VanillaRadarLayoutApplied = false;
-static void ApplyVanillaRadarRectLayout()
-{
-    if (g_VanillaRadarLayoutApplied) return;
-    auto patchFloat = [](uintptr_t addr, float val)
-    {
-        DWORD oldProt = 0;
-        if (VirtualProtect(reinterpret_cast<void*>(addr), sizeof(float), PAGE_EXECUTE_READWRITE, &oldProt))
-        {
-            *reinterpret_cast<float*>(addr) = val;
-            VirtualProtect(reinterpret_cast<void*>(addr), sizeof(float), oldProt, &oldProt);
-        }
-    };
-    // พิกัดในระบบ 640x448 ของ GTA:SA US 1.0 (ค่าเดิม: X=40, Y=104, H=76, W=94)
-    patchFloat(0x858A10, 10.0f);  // Radar X (ชิดซ้ายพอดีกับ HUD)
-    patchFloat(0x866B70, 142.0f); // Radar Y จากขอบล่าง (อยู่เหนือ hud_bg.png)
-    patchFloat(0x866B74, 92.0f);  // Radar Height
-    patchFloat(0x866B78, 124.0f); // Radar Width (สี่เหลี่ยมผืนผ้า)
-    g_VanillaRadarLayoutApplied = true;
 }
 
 static void RenderPromptUI()
